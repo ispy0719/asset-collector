@@ -1,0 +1,98 @@
+const DEFAULT_EXT: string = '.jpg'
+const FALLBACK_PART: string = 'asset'
+
+/**
+ * 去掉 Windows / Android / iOS 都不接受的文件名字符和控制字符。
+ * 只影响文件名，不改变财政编号本身。
+ */
+export function sanitizeFilePart(value: string): string {
+  const trimmed: string = value.trim()
+  let out: string = ''
+  for (let i: number = 0; i < trimmed.length; i++) {
+    const c: number = trimmed.charCodeAt(i)
+    const illegal: boolean =
+      c < 32 ||
+      c === 127 ||
+      c === 92 || // \
+      c === 47 || // /
+      c === 58 || // :
+      c === 42 || // *
+      c === 63 || // ?
+      c === 34 || // "
+      c === 60 || // <
+      c === 62 || // >
+      c === 124 // |
+    if (!illegal) {
+      out += trimmed.charAt(i)
+    }
+  }
+  if (out.length === 0) {
+    return FALLBACK_PART
+  }
+  return out
+}
+
+function pad2(value: number): string {
+  if (value < 10) {
+    return '0' + value.toString()
+  }
+  return value.toString()
+}
+
+function maxSequence(baseName: string, existing: string[]): number {
+  const prefix: string = baseName + '_'
+  let max: number = 0
+  for (let i: number = 0; i < existing.length; i++) {
+    const name: string = existing[i]
+    if (!name.startsWith(prefix)) {
+      continue
+    }
+    const rest: string = name.substring(prefix.length)
+    const dot: number = rest.lastIndexOf('.')
+    const numberPart: string = dot > 0 ? rest.substring(0, dot) : rest
+    if (numberPart.length === 0) {
+      continue
+    }
+    let numeric: boolean = true
+    for (let d: number = 0; d < numberPart.length; d++) {
+      const c: number = numberPart.charCodeAt(d)
+      if (c < 48 || c > 57) {
+        numeric = false
+        break
+      }
+    }
+    if (!numeric) {
+      continue
+    }
+    const parsed: number = parseInt(numberPart)
+    if (parsed > max) {
+      max = parsed
+    }
+  }
+  return max
+}
+
+/**
+ * 生成下一个照片文件名。
+ * 唯一财政编号：{财政编号}_01.jpg
+ * 重复财政编号：{财政编号}_{资产编号或 r 行号}_01.jpg
+ */
+export function nextPhotoName(
+  code: string,
+  assetCode: string,
+  importRow: number,
+  existing: string[],
+  duplicateCode: boolean,
+  ext: string
+): string {
+  let base: string = sanitizeFilePart(code)
+  if (duplicateCode) {
+    const assetPart: string = assetCode.trim().length > 0
+      ? sanitizeFilePart(assetCode)
+      : 'r' + importRow.toString()
+    base = base + '_' + assetPart
+  }
+  const extension: string = ext.length === 0 ? DEFAULT_EXT : ext
+  const sequence: number = maxSequence(base, existing) + 1
+  return base + '_' + pad2(sequence) + extension
+}
