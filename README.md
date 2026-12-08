@@ -83,7 +83,11 @@ python tools/gen_qrcode_labels.py --source "信息资产（新）xlsx(1).xlsx" -
 ```bash
 python tools/build_harmony_hap.py            # 一次性构建，不留中间工程
 python tools/build_harmony_hap.py --keep-project   # 保留工程，便于在 DevEco 里打开签名
+python tools/build_harmony_hap.py --sign "<DevEco 工程>/.sign/sign-config.json5"   # 直接出可装机的签名包
 ```
+
+`--sign` 会读 DevEco 自动签名生成的配置，按 profile 里绑定的包名出包（不等同于 `--bundle`），
+末尾打印可直接执行的 `hdc install` 命令。
 
 产物 `out/hap/财政资产采集-0.1.0-unsigned.hap`，约 13.2 MB。**未签名装不上真机**，签名只能在 DevEco Studio 里用华为账号做。构建原理、模板选择等三个已知坑、签名步骤，全在 [docs/鸿蒙构建说明.md](docs/鸿蒙构建说明.md)。
 
@@ -223,9 +227,9 @@ python tools/merge_offline.py \
 | --- | --- | --- |
 | 鸿蒙 HAP | ✅ 已产出 | `out/hap/财政资产采集-0.1.0-unsigned.hap`，13.2 MB，77 条目，bundleName `uni.uniappx.aef491b`，minAPI 14 / targetAPI 20，权限 CAMERA + INTERNET |
 | uni-app x 编译 | ✅ 通过 | HBuilderX 5.38 编译器 VDOM 模式，产物 import `@dcloudio/uni-app-x-runtime`，套 `project-x.zip` 模板 |
-| 鸿蒙真机安装 | ❌ 未验证 | 未签名包装不上。签名需 DevEco 登录**华为账号** + 手机开 USB 调试连电脑，然后在 File → Project Structure → Signing Configs 勾 Automatically generate signature |
-| 扫码 / 拍照 / 微信分享 | ❌ 未实机验证 | 依赖真机硬件与外部分享面板，模拟不出来 |
-| Android APK | ❌ 未产出 | 本机未装 Android SDK / Studio，且没有命令行打包脚本 |
+| 鸿蒙真机安装 | ✅ 已验证 | 已签名包装进 ALN-AL10（OpenHarmony 7.0.0.111 / API 26）并正常启动。签名用 `--sign` 接 DevEco 生成的 `.sign/sign-config.json5`，见 [docs/鸿蒙构建说明.md](docs/鸿蒙构建说明.md) 第五节 |
+| 扫码 / 拍照 / 微信分享 | ⚠️ 部分验证 | 弹出系统分享面板、生成 ZIP、手动编号查资产均已通过；扫码要真二维码、拍照要按快门，需人工过一次 |
+| Android APK | ❌ 未产出 | 本机已装 JDK 17 + Android SDK，但还缺命令行打包方式（uni-app x 出 APK 需 DCloud 账号或离线打包工程） |
 | iOS IPA | ❌ 无法产出 | Windows 环境 + 无 Apple 证书，需 macOS 或云打包 |
 
 编译期踩到的坑已经修完并有记录（`.uvue` 只支持 class 选择器不支持 `page {}`、bundleName 必须三段、编译产物必须放 `resfile/uni-app-x/apps/HBuilder/www/`、改过 `build-profile.json5` 后必须删 `entry/build`），细节见 `docs/鸿蒙构建说明.md`。
