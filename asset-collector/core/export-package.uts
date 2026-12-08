@@ -1,0 +1,305 @@
+import type { ImportedAsset, ImportSummary, ImportAnomaly } from './importer.uts'
+import {
+  buildAnomaliesCsv,
+  buildChangesCsv,
+  buildOutsideCsv,
+  buildRelationsCsv,
+  buildUpdatedCsv
+} from './csv-export.uts'
+import type { OutsideAsset } from './csv-export.uts'
+import type { AppState, CollectionRecord, FieldChange } from './store.uts'
+import { collectorIdError } from './store.uts'
+import type { ZipEntry } from './zip-store.uts'
+import { createStoreZip, utf8Encode } from './zip-store.uts'
+
+export const DEFAULT_MAX_RECORDS: number = 500
+
+export type PhotoFile = {
+  importRow: number
+  fileName: string
+  bytes: Uint8Array
+}
+
+export type ExportPackage = {
+  folderName: string
+  zipName: string
+  entries: ZipEntry[]
+  zipBytes: Uint8Array
+}
+
+const CSV_UPDATED: string = '资产清单_更新.csv'
+const CSV_CHANGES: string = '变更记录.csv'
+const CSV_RELATIONS: string = '对应关系.csv'
+const CSV_ANOMALIES: string = '异常清单.csv'
+const CSV_OUTSIDE: string = '清单外资产.csv'
+
+/** 保留字母、数字和下划线，其他字符全部去掉；时间戳永远能安全出现在文件名里。 */
+function normalizeStamp(now: string): string {
+  let out: string = ''
+  for (let i: number = 0; i < now.length; i++) {
+    const c: number = now.charCodeAt(i)
+    const keep: boolean =
+      (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95
+    if (keep) {
+      out += now.charAt(i)
+    }
+  }
+  return out
+}
+
+function summarize(assets: ImportedAsset[]): ImportSummary {
+  const codeCount: Map<string, ImportedAsset[]> = new Map<string, ImportedAsset[]>()
+  let emptyCodes: number = 0
+  let validCodes: number = 0
+
+  for (let i: number = 0; i < assets.length; i++) {
+    const asset: ImportedAsset = assets[i]
+    if (asset.code.length === 0) {
+      emptyCodes += 1
+      continue
+    }
+    validCodes += 1
+    const bucket: ImportedAsset[] | undefined = codeCount.get(asset.code)
+    if (bucket === undefined) {
+      codeCount.set(asset.code, [asset])
+    } else {
+      bucket.push(asset)
+    }
+  }
+
+  let duplicateGroups: number = 0
+  const duplicated: string[] = []
+  codeCount.forEach((bucket: ImportedAsset[]) => {
+    if (bucket.length > 1) {
+      duplicateGroups += 1
+      duplicated.push(bucket[0].code)
+    }
+  })
+
+  const anomalies: ImportAnomaly[] = []
+  for (let i: number = 0; i < assets.length; i++) {
+    const asset: ImportedAsset = assets[i]
+    if (asset.code.length === 0) {
+      anomalies.push({
+        importRow: asset.importRow,
+        kind: 'empty_code',
+        code: '',
+        assetCode: asset.fields['资产编号'] === undefined ? '' : asset.fields['资产编号'],
+        detail: '财政编号为空，无法扫码匹配'
+      } as ImportAnomaly)
+      continue
+    }
+    if (duplicated.indexOf(asset.code) >= 0) {
+      const bucket: ImportedAsset[] = codeCount.get(asset.code) as ImportedAsset[]
+      anomalies.push({
+        importRow: asset.importRow,
+        kind: 'duplicate_code',
+        code: asset.code,
+        assetCode: asset.fields['资产编号'] === undefined ? '' : asset.fields['资产编号'],
+        detail: '财政编号重复，共 ' + bucket.length.toString() + ' 行，扫码后需人工选择'
+      } as ImportAnomaly)
+    }
+  }
+
+  return {
+    totalRows: assets.length,
+    validCodes,
+    emptyCodes,
+    duplicateGroups,
+    anomalies,
+    assets
+  } as ImportSummary
+}
+
+function photoEntries(photos: PhotoFile[], used: string[]): ZipEntry[] {
+  const entries: ZipEntry[] = []
+  for (let i: number = 0; i < photos.length; i++) {
+    const photo: PhotoFile = photos[i]
+    let name: string = 'photos/' + photo.fileName
+    if (used.indexOf(name) >= 0) {
+      name = 'photos/r' + photo.importRow.toString() + '_' + photo.fileName
+    }
+    used.push(name)
+    entries.push({ name, data: photo.bytes } as ZipEntry)
+  }
+  return entries
+}
+
+function groupOutside(photos: PhotoFile[], collectorId: string): OutsideAsset[] {
+  const codes: string[] = []
+  const grouped: OutsideAsset[] = []
+  for (let i: number = 0; i < photos.length; i++) {
+    const photo: PhotoFile = photos[i]
+    const base: string = photo.fileName.replace(/_\d+(\.[A-Za-z0-9]+)$/, '')
+    const index: number = codes.indexOf(base)
+    if (index >= 0) {
+      grouped[index].photoNames.push(photo.fileName)
+      continue
+    }
+    codes.push(base)
+    grouped.push({
+      code: base,
+      photoNames: [photo.fileName],
+      takenAt: '',
+      collectorId
+    } as OutsideAsset)
+  }
+  return grouped
+}
+
+function assemble(
+  state: AppState,
+  folderName: string,
+  zipName: string,
+  assets: ImportedAsset[],
+  records: CollectionRecord[],
+  changes: FieldChange[],
+  photos: PhotoFile[],
+  outside: OutsideAsset[]
+): ExportPackage {
+  const sub: AppState = {
+    schemaVersion: state.schemaVersion,
+    assets,
+    records,
+    changes,
+    settings: state.settings,
+    archivedAt: state.archivedAt
+  }
+
+  const entries: ZipEntry[] = []
+  const used: string[] = []
+
+  const addCsv = (name: string, text: string): void => {
+    entries.push({ name, data: utf8Encode(text) } as ZipEntry)
+    used.push(name)
+  }
+
+  addCsv(CSV_UPDATED, buildUpdatedCsv(sub))
+  addCsv(CSV_CHANGES, buildChangesCsv(sub))
+  addCsv(CSV_RELATIONS, buildRelationsCsv(sub))
+  addCsv(CSV_ANOMALIES, buildAnomaliesCsv(summarize(assets), state.settings.collectorId))
+  addCsv(CSV_OUTSIDE, buildOutsideCsv(outside))
+
+  const photoZipEntries: ZipEntry[] = photoEntries(photos, used)
+  for (let i: number = 0; i < photoZipEntries.length; i++) {
+    entries.push(photoZipEntries[i])
+  }
+
+  const pkg: ExportPackage = {
+    folderName,
+    zipName,
+    entries,
+    zipBytes: createStoreZip(entries)
+  }
+  return pkg
+}
+
+/**
+ * 生成一个或多个离线导出包。
+ * 未超过上限时导出完整清单；超过上限时按已采集行升序拆包，每包只带本批的行与照片。
+ */
+export function buildExportPackages(
+  state: AppState,
+  photos: PhotoFile[],
+  now: string,
+  maxRecords?: number
+): ExportPackage[] {
+  const collectorId: string = state.settings.collectorId
+  const idError: string | null = collectorIdError(collectorId)
+  if (idError !== null) {
+    throw new Error(idError)
+  }
+
+  const limit: number = maxRecords === undefined ? DEFAULT_MAX_RECORDS : maxRecords
+  const stamp: string = normalizeStamp(now)
+
+  const collectedRows: number[] = []
+  for (let i: number = 0; i < state.records.length; i++) {
+    if (state.records[i].photos.length > 0) {
+      collectedRows.push(state.records[i].importRow)
+    }
+  }
+  collectedRows.sort((a: number, b: number): number => a - b)
+
+  const assetRows: number[] = []
+  for (let i: number = 0; i < state.assets.length; i++) {
+    assetRows.push(state.assets[i].importRow)
+  }
+
+  const outsidePhotos: PhotoFile[] = []
+  const insidePhotos: PhotoFile[] = []
+  for (let i: number = 0; i < photos.length; i++) {
+    if (assetRows.indexOf(photos[i].importRow) >= 0) {
+      insidePhotos.push(photos[i])
+    } else {
+      outsidePhotos.push(photos[i])
+    }
+  }
+
+  const outside: OutsideAsset[] = groupOutside(outsidePhotos, collectorId)
+  const total: number = collectedRows.length + outside.length
+
+  if (total <= limit || collectedRows.length === 0) {
+    return [
+      assemble(
+        state,
+        'export_' + collectorId + '_' + stamp,
+        '资产采集_' + collectorId + '_' + stamp + '.zip',
+        state.assets,
+        state.records,
+        state.changes,
+        insidePhotos,
+        outside
+      )
+    ]
+  }
+
+  const packages: ExportPackage[] = []
+  const batchCount: number = Math.ceil(collectedRows.length / limit)
+  for (let b: number = 0; b < batchCount; b++) {
+    const start: number = b * limit
+    const end: number = Math.min(start + limit, collectedRows.length)
+    const rows: number[] = collectedRows.slice(start, end)
+    const isLast: boolean = b === batchCount - 1
+    const suffix: string = '_p' + (b + 1 < 10 ? '0' + (b + 1).toString() : (b + 1).toString())
+
+    const assets: ImportedAsset[] = []
+    for (let i: number = 0; i < state.assets.length; i++) {
+      if (rows.indexOf(state.assets[i].importRow) >= 0) {
+        assets.push(state.assets[i])
+      }
+    }
+    const records: CollectionRecord[] = []
+    for (let i: number = 0; i < state.records.length; i++) {
+      if (rows.indexOf(state.records[i].importRow) >= 0) {
+        records.push(state.records[i])
+      }
+    }
+    const changes: FieldChange[] = []
+    for (let i: number = 0; i < state.changes.length; i++) {
+      if (rows.indexOf(state.changes[i].importRow) >= 0) {
+        changes.push(state.changes[i])
+      }
+    }
+    const batchPhotos: PhotoFile[] = []
+    for (let i: number = 0; i < insidePhotos.length; i++) {
+      if (rows.indexOf(insidePhotos[i].importRow) >= 0) {
+        batchPhotos.push(insidePhotos[i])
+      }
+    }
+
+    packages.push(
+      assemble(
+        state,
+        'export_' + collectorId + '_' + stamp + suffix,
+        '资产采集_' + collectorId + '_' + stamp + suffix + '.zip',
+        assets,
+        records,
+        changes,
+        batchPhotos,
+        isLast ? outside : []
+      )
+    )
+  }
+  return packages
+}
