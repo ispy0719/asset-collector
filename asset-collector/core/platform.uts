@@ -1,0 +1,71 @@
+import type { ExportPackage } from './export-package.uts'
+
+const CANCEL_PREFIX: string = 'SHARE_CANCELLED:'
+
+export interface FileGateway {
+  write(path: string, data: Uint8Array): Promise<void>
+  read(path: string): Promise<Uint8Array>
+  exists(path: string): Promise<boolean>
+  remove(path: string): Promise<void>
+}
+
+export interface ShareGateway {
+  shareFile(path: string, title: string): Promise<void>
+}
+
+export interface CameraGateway {
+  takePhoto(): Promise<string>
+}
+
+function joinPath(baseDir: string, name: string): string {
+  if (baseDir.length === 0) {
+    return name
+  }
+  if (baseDir.endsWith('/')) {
+    return baseDir + name
+  }
+  return baseDir + '/' + name
+}
+
+/** 用户取消分享是可恢复的：ZIP 已经落盘，重新导出或重新分享即可。 */
+export function isShareCancelled(error: unknown): boolean {
+  if (error === null || error === undefined) {
+    return false
+  }
+  const text: string = error.toString()
+  return text.indexOf(CANCEL_PREFIX) >= 0
+}
+
+/**
+ * 先把所有 ZIP 写进沙箱，再逐个交给系统分享面板。
+ * 之所以先全部写完，是因为分享失败或用户取消时，ZIP 仍然留在手机上可以重发。
+ */
+export async function exportAndShare(
+  pkgs: ExportPackage[],
+  files: FileGateway,
+  share: ShareGateway,
+  baseDir: string
+): Promise<string[]> {
+  if (pkgs.length === 0) {
+    throw new Error('没有可导出的采集数据，导出包为空')
+  }
+
+  const paths: string[] = []
+  for (let i: number = 0; i < pkgs.length; i++) {
+    const pkg: ExportPackage = pkgs[i]
+    const path: string = joinPath(baseDir, pkg.zipName)
+    await files.write(path, pkg.zipBytes)
+    paths.push(path)
+  }
+
+  for (let i: number = 0; i < paths.length; i++) {
+    try {
+      await share.shareFile(paths[i], '资产采集离线包')
+    } catch (error) {
+      const message: string = error === null || error === undefined ? '未知原因' : error.toString()
+      throw new Error(CANCEL_PREFIX + ' 分享未完成：' + message + '；ZIP 已保存在手机中，可重新分享')
+    }
+  }
+
+  return paths
+}

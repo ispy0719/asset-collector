@@ -1,0 +1,99 @@
+import type { CameraGateway, FileGateway, ShareGateway } from '../core/platform.uts'
+
+/**
+ * uni-app x 平台适配层：把 uni API 的 callback 风格包成 Promise。
+ * 这一层是唯一与平台耦合的代码，核心逻辑（core/）不直接调用 uni.*。
+ * 首次在 HBuilderX 打开工程时，需要按当前 SDK 版本核对 getFileSystemManager / shareWithSystem 的签名。
+ */
+
+type UniFail = { errMsg: string }
+
+function toError(fail: UniFail): Error {
+  return new Error(fail.errMsg === undefined ? '平台接口失败' : fail.errMsg)
+}
+
+export function createFileGateway(): FileGateway {
+  const fs = uni.getFileSystemManager()
+  return {
+    write(path: string, data: Uint8Array): Promise<void> {
+      return new Promise<void>((resolve, reject) => {
+        fs.writeFile({
+          filePath: path,
+          data: data.buffer as ArrayBuffer,
+          success: () => resolve(),
+          fail: (fail: UniFail) => reject(toError(fail))
+        })
+      })
+    },
+    read(path: string): Promise<Uint8Array> {
+      return new Promise<Uint8Array>((resolve, reject) => {
+        fs.readFile({
+          filePath: path,
+          success: (res: { data: ArrayBuffer }) => resolve(new Uint8Array(res.data)),
+          fail: (fail: UniFail) => reject(toError(fail))
+        })
+      })
+    },
+    exists(path: string): Promise<boolean> {
+      return new Promise<boolean>((resolve) => {
+        fs.access({
+          path,
+          success: () => resolve(true),
+          fail: () => resolve(false)
+        })
+      })
+    },
+    remove(path: string): Promise<void> {
+      return new Promise<void>((resolve, reject) => {
+        fs.unlink({
+          filePath: path,
+          success: () => resolve(),
+          fail: (fail: UniFail) => reject(toError(fail))
+        })
+      })
+    }
+  }
+}
+
+export function createShareGateway(): ShareGateway {
+  return {
+    shareFile(path: string, title: string): Promise<void> {
+      return new Promise<void>((resolve, reject) => {
+        uni.shareWithSystem({
+          type: 'file',
+          filePaths: [path],
+          summary: title,
+          success: () => resolve(),
+          fail: (fail: UniFail) => reject(toError(fail))
+        })
+      })
+    }
+  }
+}
+
+export function createCameraGateway(quality: 'normal' | 'high'): CameraGateway {
+  return {
+    takePhoto(): Promise<string> {
+      return new Promise<string>((resolve, reject) => {
+        uni.chooseImage({
+          count: 1,
+          sourceType: ['camera'],
+          sizeType: quality === 'high' ? ['original'] : ['compressed'],
+          success: (res: { tempFilePaths: string[] }) => {
+            if (res.tempFilePaths.length === 0) {
+              reject(new Error('拍照未返回文件'))
+              return
+            }
+            resolve(res.tempFilePaths[0])
+          },
+          fail: (fail: UniFail) => reject(toError(fail))
+        })
+      })
+    }
+  }
+}
+
+/** 应用沙箱根目录，所有采集数据都只写在这里。 */
+export function sandboxRoot(): string {
+  return uni.env.USER_DATA_PATH as string
+}
