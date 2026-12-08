@@ -9,3 +9,4 @@ tests/fixtures/packages/
 tests/fixtures/merge_out/
 *.log
 .DS_Store
+tests/.tmp/

@@ -1,0 +1,176 @@
+export type ZipEntry = {
+  name: string
+  data: Uint8Array
+}
+
+let crcTable: number[] | null = null
+
+function getCrcTable(): number[] {
+  if (crcTable !== null) {
+    return crcTable
+  }
+  const table: number[] = []
+  for (let n: number = 0; n < 256; n++) {
+    let c: number = n
+    for (let k: number = 0; k < 8; k++) {
+      if ((c & 1) === 1) {
+        c = 0xedb88320 ^ (c >>> 1)
+      } else {
+        c = c >>> 1
+      }
+    }
+    table.push(c >>> 0)
+  }
+  crcTable = table
+  return table
+}
+
+/** 标准 CRC-32（IEEE 802.3），ZIP 必需。 */
+export function crc32(data: Uint8Array): number {
+  const table: number[] = getCrcTable()
+  let crc: number = 0xffffffff
+  for (let i: number = 0; i < data.length; i++) {
+    const index: number = (crc ^ data[i]) & 0xff
+    crc = table[index] ^ (crc >>> 8)
+  }
+  return (crc ^ 0xffffffff) >>> 0
+}
+
+/**
+ * 手工 UTF-8 编码。不依赖 TextEncoder，保证在鸿蒙 / 安卓 / iOS 的运行时都可用。
+ */
+export function utf8Encode(text: string): Uint8Array {
+  const bytes: number[] = []
+  let i: number = 0
+  while (i < text.length) {
+    let code: number = text.charCodeAt(i)
+    i += 1
+    if (code >= 0xd800 && code <= 0xdbff && i < text.length) {
+      const low: number = text.charCodeAt(i)
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        code = ((code - 0xd800) * 0x400) + (low - 0xdc00) + 0x10000
+        i += 1
+      }
+    }
+    if (code < 0x80) {
+      bytes.push(code)
+    } else if (code < 0x800) {
+      bytes.push(0xc0 | (code >> 6))
+      bytes.push(0x80 | (code & 0x3f))
+    } else if (code < 0x10000) {
+      bytes.push(0xe0 | (code >> 12))
+      bytes.push(0x80 | ((code >> 6) & 0x3f))
+      bytes.push(0x80 | (code & 0x3f))
+    } else {
+      bytes.push(0xf0 | (code >> 18))
+      bytes.push(0x80 | ((code >> 12) & 0x3f))
+      bytes.push(0x80 | ((code >> 6) & 0x3f))
+      bytes.push(0x80 | (code & 0x3f))
+    }
+  }
+  return new Uint8Array(bytes)
+}
+
+function pushU16(buf: number[], value: number): void {
+  buf.push(value & 0xff)
+  buf.push((value >>> 8) & 0xff)
+}
+
+function pushU32(buf: number[], value: number): void {
+  buf.push(value & 0xff)
+  buf.push((value >>> 8) & 0xff)
+  buf.push((value >>> 16) & 0xff)
+  buf.push((value >>> 24) & 0xff)
+}
+
+/**
+ * 只存储不压缩的方式（method 0）打 ZIP。
+ * 照片和 CSV 本来就不适合二次压缩，这样实现简单、三端行为一致，Python zipfile 可直接解压。
+ */
+export function createStoreZip(entries: ZipEntry[]): Uint8Array {
+  const seen: string[] = []
+  for (let i: number = 0; i < entries.length; i++) {
+    const name: string = entries[i].name
+    if (name.length === 0) {
+      throw new Error('ZIP 条目名不能为空')
+    }
+    if (name.startsWith('/') || name.indexOf('..') >= 0) {
+      throw new Error('ZIP 条目名不能是绝对路径或包含 ..：' + name)
+    }
+    if (seen.indexOf(name) >= 0) {
+      throw new Error('ZIP 条目名重复：' + name)
+    }
+    seen.push(name)
+  }
+
+  const out: number[] = []
+  const offsets: number[] = []
+  const crcs: number[] = []
+  const sizes: number[] = []
+  const names: Uint8Array[] = []
+
+  for (let i: number = 0; i < entries.length; i++) {
+    const entry: ZipEntry = entries[i]
+    const nameBytes: Uint8Array = utf8Encode(entry.name)
+    const crc: number = crc32(entry.data)
+    offsets.push(out.length)
+    crcs.push(crc)
+    sizes.push(entry.data.length)
+    names.push(nameBytes)
+
+    pushU32(out, 0x04034b50)
+    pushU16(out, 20) // version needed
+    pushU16(out, 0x0800) // UTF-8 file names
+    pushU16(out, 0) // method: store
+    pushU16(out, 0) // mod time
+    pushU16(out, 0x21) // mod date: 1980-01-01
+    pushU32(out, crc)
+    pushU32(out, entry.data.length) // compressed size
+    pushU32(out, entry.data.length) // uncompressed size
+    pushU16(out, nameBytes.length)
+    pushU16(out, 0) // extra length
+    for (let n: number = 0; n < nameBytes.length; n++) {
+      out.push(nameBytes[n])
+    }
+    for (let d: number = 0; d < entry.data.length; d++) {
+      out.push(entry.data[d])
+    }
+  }
+
+  const centralStart: number = out.length
+  for (let i: number = 0; i < entries.length; i++) {
+    const nameBytes: Uint8Array = names[i]
+    pushU32(out, 0x02014b50)
+    pushU16(out, 20) // version made by
+    pushU16(out, 20) // version needed
+    pushU16(out, 0x0800)
+    pushU16(out, 0)
+    pushU16(out, 0)
+    pushU16(out, 0x21)
+    pushU32(out, crcs[i])
+    pushU32(out, sizes[i])
+    pushU32(out, sizes[i])
+    pushU16(out, nameBytes.length)
+    pushU16(out, 0) // extra
+    pushU16(out, 0) // comment
+    pushU16(out, 0) // disk number
+    pushU16(out, 0) // internal attrs
+    pushU32(out, 0) // external attrs
+    pushU32(out, offsets[i])
+    for (let n: number = 0; n < nameBytes.length; n++) {
+      out.push(nameBytes[n])
+    }
+  }
+
+  const centralSize: number = out.length - centralStart
+  pushU32(out, 0x06054b50)
+  pushU16(out, 0) // this disk
+  pushU16(out, 0) // disk with central directory
+  pushU16(out, entries.length)
+  pushU16(out, entries.length)
+  pushU32(out, centralSize)
+  pushU32(out, centralStart)
+  pushU16(out, 0) // comment length
+
+  return new Uint8Array(out)
+}
