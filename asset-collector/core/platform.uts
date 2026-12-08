@@ -7,14 +7,48 @@ export interface FileGateway {
   read(path: string): Promise<Uint8Array>
   exists(path: string): Promise<boolean>
   remove(path: string): Promise<void>
+  /** 创建目录。recursive=true 时上层不存在也会一起建；已存在时多数平台返回失败。 */
+  mkdir(path: string): Promise<void>
 }
 
 export interface ShareGateway {
   shareFile(path: string, title: string): Promise<void>
 }
 
+export type PickSource = 'camera' | 'album'
+
 export interface CameraGateway {
-  takePhoto(): Promise<string>
+  /** 拍照只可能拿到 1 张；相册可以多选，count 是希望的上限。 */
+  pick(source: PickSource, count: number): Promise<string[]>
+}
+
+/**
+ * 确保目录存在。
+ * 平台的 writeFile 不会替我们建父目录：直接写 /photos/xxx.jpg 会报
+ * 「writeFile:fail No such file or directory」。所以先建目录再写文件，
+ * 不能靠「写一个占位文件」来间接建目录。
+ */
+export async function ensureDir(files: FileGateway, dir: string): Promise<void> {
+  if (await files.exists(dir)) {
+    return
+  }
+  try {
+    await files.mkdir(dir)
+  } catch (error) {
+    // 并发创建或目录已存在时 mkdir 会报错，复查一次再决定是否真失败
+    if (await files.exists(dir)) {
+      return
+    }
+    throw new Error('创建目录失败（' + dir + '）：' + error.toString())
+  }
+}
+
+/** 用户在选择器里取消不是错误，不该弹「拍照失败」。 */
+export function isPickCancelled(error: unknown): boolean {
+  if (error === null || error === undefined) {
+    return false
+  }
+  return error.toString().toLowerCase().indexOf('cancel') >= 0
 }
 
 function joinPath(baseDir: string, name: string): string {

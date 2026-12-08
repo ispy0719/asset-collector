@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { nextPhotoName, sanitizeFilePart } from '../asset-collector/core/photos.uts'
+import { nextPhotoName, photoExtension, sanitizeFilePart } from '../asset-collector/core/photos.uts'
 
 describe('sanitizeFilePart', () => {
   it('removes windows-illegal characters', () => {
@@ -21,6 +21,33 @@ describe('sanitizeFilePart', () => {
 
   it('collapses surrounding spaces', () => {
     expect(sanitizeFilePart(' 310101 ')).toBe('310101')
+  })
+})
+
+describe('photoExtension', () => {
+  it('keeps the suffix the picker gave us', () => {
+    expect(photoExtension('/tmp/a.jpg')).toBe('.jpg')
+    expect(photoExtension('/tmp/a.PNG')).toBe('.png')
+    expect(photoExtension('/tmp/a.webp')).toBe('.webp')
+  })
+
+  it('falls back to jpg when the temp file has no suffix', () => {
+    // 鸿蒙的相机临时文件形如 1796739882846-0-ledger，没有后缀
+    expect(photoExtension('/data/storage/el2/base/temp/1796739882846-0')).toBe('.jpg')
+    expect(photoExtension('/tmp/a')).toBe('.jpg')
+  })
+
+  it('does not take the dot of a directory name as a suffix', () => {
+    expect(photoExtension('/tmp/v1.2/photo')).toBe('.jpg')
+  })
+
+  it('drops unknown suffixes instead of writing a misleading one', () => {
+    expect(photoExtension('/tmp/a.exe')).toBe('.jpg')
+    expect(photoExtension('/tmp/a.heic')).toBe('.heic')
+  })
+
+  it('ignores a query string after the path', () => {
+    expect(photoExtension('/tmp/a.png?x=1')).toBe('.png')
   })
 })
 

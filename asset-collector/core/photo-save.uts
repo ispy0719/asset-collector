@@ -1,0 +1,73 @@
+import type { FileGateway } from './platform.uts'
+import type { PhotoFile } from './export-package.uts'
+import { nextPhotoName, photoExtension } from './photos.uts'
+
+/** 撞名重试的上限：正常最多跳一两个号，200 足够兜住异常情况。 */
+const MAX_NAME_ATTEMPTS: number = 200
+
+function joinPath(dir: string, name: string): string {
+  return dir.endsWith('/') ? dir + name : dir + '/' + name
+}
+
+/**
+ * 把用户选中的临时文件落到照片目录，返回可写进采集记录的 PhotoFile。
+ *
+ * 两件事必须在这里做对：
+ * 1. 撞名不能覆盖。序号只按「本行已有名字」推，重复导入同一批资产、或者
+ *    上次记录没写成功留下的孤儿文件，都会让新照片顶掉旧照片，而且没有任何报错。
+ *    所以写之前先探一遍磁盘，占用了就往后跳号。
+ * 2. 半途失败要回滚。多选 9 张时第 5 张失败，前 4 张已经落盘但没进记录，
+ *    不清理就是永久孤儿；清理时只删本批确认新建的文件，别碰别人的。
+ *
+ * 抽成独立的纯函数（只依赖 FileGateway）是为了能在 Node 里用假的网关测。
+ */
+export async function savePickedPhotos(
+  files: FileGateway,
+  dir: string,
+  tempPaths: string[],
+  code: string,
+  assetCode: string,
+  importRow: number,
+  existingNames: string[],
+  duplicateCode: boolean
+): Promise<PhotoFile[]> {
+  const saved: PhotoFile[] = []
+  const names: string[] = []
+  for (let i: number = 0; i < existingNames.length; i++) {
+    names.push(existingNames[i])
+  }
+
+  try {
+    for (let i: number = 0; i < tempPaths.length; i++) {
+      const tempPath: string = tempPaths[i]
+      const bytes: Uint8Array = await files.read(tempPath)
+      const ext: string = photoExtension(tempPath)
+      let fileName: string = nextPhotoName(code, assetCode, importRow, names, duplicateCode, ext)
+      let attempts: number = 0
+      while (await files.exists(joinPath(dir, fileName))) {
+        // 磁盘上已经有了：把这张当成「已存在」传给取号逻辑，序号自然往后走
+        names.push(fileName)
+        fileName = nextPhotoName(code, assetCode, importRow, names, duplicateCode, ext)
+        attempts += 1
+        if (attempts >= MAX_NAME_ATTEMPTS) {
+          throw new Error('照片文件名连续冲突，无法保存（' + fileName + '）')
+        }
+      }
+      // 先占名再写：同一批多张的内部序号也要递增
+      names.push(fileName)
+      await files.write(joinPath(dir, fileName), bytes)
+      saved.push({ importRow, fileName, bytes } as PhotoFile)
+    }
+  } catch (error) {
+    for (let i: number = 0; i < saved.length; i++) {
+      try {
+        await files.remove(joinPath(dir, saved[i].fileName))
+      } catch (cleanupError) {
+        console.log('清理未入表照片失败：' + cleanupError.toString())
+      }
+    }
+    throw error
+  }
+
+  return saved
+}

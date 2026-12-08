@@ -22,6 +22,7 @@ type FakeUni = {
     writeFile: (options: { filePath: string; data: ArrayBuffer; success?: () => void }) => void
     access: (options: { path: string; success?: () => void; fail?: () => void }) => void
     unlink: (options: { filePath: string; success?: () => void }) => void
+    mkdir: (options: { dirPath: string; recursive: boolean; success?: () => void }) => void
   }
 }
 
@@ -98,7 +99,8 @@ describe('uni 适配层：文件读写', () => {
         readFile: (options) => options.success?.({ data: bytes.buffer as ArrayBuffer }),
         writeFile: () => {},
         access: () => {},
-        unlink: () => {}
+        unlink: () => {},
+        mkdir: () => {}
       })
     })
     const { createFileGateway } = await importAdapters()
@@ -116,7 +118,8 @@ describe('uni 适配层：文件读写', () => {
           options.success?.()
         },
         access: () => {},
-        unlink: () => {}
+        unlink: () => {},
+        mkdir: () => {}
       })
     })
     const { createFileGateway } = await importAdapters()
@@ -131,7 +134,8 @@ describe('uni 适配层：文件读写', () => {
         readFile: () => {},
         writeFile: () => {},
         access: (options) => options.fail?.(),
-        unlink: () => {}
+        unlink: () => {},
+        mkdir: () => {}
       })
     })
     const { createFileGateway } = await importAdapters()
@@ -139,7 +143,7 @@ describe('uni 适配层：文件读写', () => {
   })
 })
 
-describe('uni 适配层：拍照', () => {
+describe('uni 适配层：拍照与相册', () => {
   it('用 camera 作为来源，只取第一张', async () => {
     let seen: Record<string, unknown> | null = null
     installUni({
@@ -149,8 +153,58 @@ describe('uni 适配层：拍照', () => {
       }
     } as Partial<FakeUni>)
     const { createCameraGateway } = await importAdapters()
-    await expect(createCameraGateway('high').takePhoto()).resolves.toBe('/tmp/a.jpg')
+    await expect(createCameraGateway('high').pick('camera', 9)).resolves.toEqual(['/tmp/a.jpg'])
     expect(seen?.sourceType).toEqual(['camera'])
     expect(seen?.sizeType).toEqual(['original'])
+    expect(seen?.count).toBe(1)
+  })
+
+  it('相册多选把 wanted 传下去，并按上限截断平台多给的结果', async () => {
+    let seen: Record<string, unknown> | null = null
+    installUni({
+      chooseImage: (options: Record<string, unknown>) => {
+        seen = options
+        ;(options.success as (res: { tempFilePaths: string[] }) => void)({
+          tempFilePaths: ['/tmp/a.jpg', '/tmp/b.png', '/tmp/c.jpg']
+        })
+      }
+    } as Partial<FakeUni>)
+    const { createCameraGateway } = await importAdapters()
+    await expect(createCameraGateway('normal').pick('album', 2)).resolves.toEqual(['/tmp/a.jpg', '/tmp/b.png'])
+    expect(seen?.sourceType).toEqual(['album'])
+    expect(seen?.count).toBe(2)
+    expect(seen?.sizeType).toEqual(['compressed'])
+  })
+
+  it('一张都没拿到时报错，不会静默返回空数组', async () => {
+    installUni({
+      chooseImage: (options: Record<string, unknown>) => {
+        ;(options.success as (res: { tempFilePaths: string[] }) => void)({ tempFilePaths: [] })
+      }
+    } as Partial<FakeUni>)
+    const { createCameraGateway } = await importAdapters()
+    await expect(createCameraGateway('normal').pick('album', 3)).rejects.toThrow()
+  })
+})
+
+describe('uni 适配层：目录', () => {
+  it('mkdir 带 recursive，一次建好整条路径', async () => {
+    let seen: Record<string, unknown> | null = null
+    installUni({
+      getFileSystemManager: () => ({
+        readFile: () => {},
+        writeFile: () => {},
+        access: () => {},
+        unlink: () => {},
+        mkdir: (options) => {
+          seen = options
+          options.success?.()
+        }
+      })
+    })
+    const { createFileGateway } = await importAdapters()
+    await createFileGateway().mkdir('/sandbox/photos')
+    expect(seen?.dirPath).toBe('/sandbox/photos')
+    expect(seen?.recursive).toBe(true)
   })
 })

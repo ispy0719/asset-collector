@@ -60,7 +60,7 @@ npm run verify   # 静态检查 + 186 个 Vitest + 53 个 Python 用例
 ```text
 checked 26 .uts, 10 .uvue, failures: 0
 Test Files  22 passed | 1 skipped (23)
-     Tests  260 passed | 10 skipped (270)
+     Tests  289 passed | 10 skipped (299)
 Ran 53 tests ... OK
 ```
 
@@ -113,7 +113,8 @@ asset-collector/
     store.uts           本地状态、人员代号校验、照片与变更追加
     session.uts         页面共享会话与状态序列化
     csv-export.uts      五个导出 CSV（UTF-8 BOM、RFC 4180 转义）
-    photos.uts          照片命名与序号递增
+    photos.uts          照片命名与序号递增、图片后缀归一
+    photo-save.uts      照片落盘：撞名跳号、批量保存失败回滚
     zip-store.uts       零依赖 ZIP 写入（method 0）与 UTF-8 编解码
     export-package.uts  导出包组装与 500 条自动拆包
     platform.uts        文件/分享/相机接口定义与导出编排
@@ -213,7 +214,8 @@ python tools/merge_offline.py \
 - CSV 解析：BOM、引号内逗号/换行、CRLF、末尾空行、空单元格不 trim。
 - 导入：23 列按列名映射、导入行号从 2 起算、空编号与重复编号统计、缺列报错。
 - 字段：14 个只读 + 9 个可编辑，改回原值不产生变更记录，只读字段写入报错。
-- 照片命名：唯一编号 `编号_01.jpg`，重复编号追加资产编号或行号，序号不复用。
+- 照片命名：唯一编号 `编号_01.jpg`，重复编号追加资产编号或行号，序号不复用；磁盘已有同名文件时跳号，绝不覆盖。
+- 一行可存多张照片（拍照 1 张 + 相册最多 9 张），详情页缩略图可全屏预览、可单张删除重拍；删光退回未采集。
 - ZIP：手工写出的包能被 Python `zipfile.testzip()` 通过，二进制字节一致，中文文件名正常。
 - 导出包：5 个 CSV + 照片；501 条采集自动拆成 500/1 两包，各包只带自己的行与照片。
 - 分享：先全部落盘再分享；用户取消分享时 ZIP 仍在，可重发。

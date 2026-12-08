@@ -6,6 +6,7 @@ import {
   countSameCode,
   createEmptyState,
   findAsset,
+  removePhoto,
   removeRecord,
   replaceAssetFields,
   setCollectorId
@@ -56,6 +57,75 @@ describe('setCollectorId', () => {
     const next = setCollectorId(base, 'B')
     expect(base.settings.collectorId).toBe('')
     expect(next).not.toBe(base)
+  })
+})
+
+describe('removePhoto', () => {
+  function twoPhotos(): AppState {
+    let state: AppState = addPhoto(createEmptyState(), 2, {
+      importRow: 2,
+      fileName: '3101010001_01.jpg',
+      takenAt: '2026-12-08T10:00:00+08:00'
+    })
+    state = addPhoto(state, 2, {
+      importRow: 2,
+      fileName: '3101010001_02.jpg',
+      takenAt: '2026-12-08T10:05:00+08:00'
+    })
+    return state
+  }
+
+  it('drops only the named photo and keeps the record collected', () => {
+    const state = removePhoto(twoPhotos(), 2, '3101010001_01.jpg')
+    expect(state.records[0].photos.map(p => p.fileName)).toEqual(['3101010001_02.jpg'])
+    expect(state.records[0].status).toBe('已采集')
+    expect(state.records[0].collectedAt).toBe('2026-12-08T10:00:00+08:00')
+  })
+
+  it('falls back to not-collected when the last photo goes away', () => {
+    let state = removePhoto(twoPhotos(), 2, '3101010001_01.jpg')
+    state = removePhoto(state, 2, '3101010001_02.jpg')
+    expect(state.records[0].photos).toEqual([])
+    expect(state.records[0].status).toBe('未采集')
+    expect(state.records[0].collectedAt).toBeNull()
+  })
+
+  it('keeps the remark when the row becomes empty', () => {
+    let state = addPhoto(createEmptyState(), 2, {
+      importRow: 2,
+      fileName: 'a_01.jpg',
+      takenAt: '2026-12-08T10:00:00+08:00'
+    })
+    const records = state.records.slice()
+    state = {
+      schemaVersion: state.schemaVersion,
+      assets: state.assets,
+      records: [{ importRow: 2, status: '已采集', photos: records[0].photos, collectedAt: null, remark: '待复核' }],
+      changes: state.changes,
+      settings: state.settings,
+      archivedAt: state.archivedAt
+    }
+    state = removePhoto(state, 2, 'a_01.jpg')
+    expect(state.records[0].remark).toBe('待复核')
+  })
+
+  it('does not touch other rows and ignores an unknown filename', () => {
+    const state = twoPhotos()
+    const other = addPhoto(state, 3, {
+      importRow: 3,
+      fileName: '3101010009_01.jpg',
+      takenAt: '2026-12-08T11:00:00+08:00'
+    })
+    const afterUnknown = removePhoto(other, 2, 'nope.jpg')
+    expect(afterUnknown.records[0].photos).toHaveLength(2)
+    const afterOther = removePhoto(other, 3, '3101010009_01.jpg')
+    expect(afterOther.records[0].photos).toHaveLength(2)
+    expect(afterOther.records[1].photos).toHaveLength(0)
+  })
+
+  it('is a no-op for a row that has no record', () => {
+    const state = removePhoto(createEmptyState(), 9, 'x.jpg')
+    expect(state.records).toEqual([])
   })
 })
 

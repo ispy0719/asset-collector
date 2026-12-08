@@ -1,5 +1,5 @@
 import { CANCEL_PREFIX } from '../core/platform.uts'
-import type { CameraGateway, FileGateway, ShareGateway } from '../core/platform.uts'
+import type { CameraGateway, FileGateway, PickSource, ShareGateway } from '../core/platform.uts'
 
 /**
  * uni-app x 平台适配层：把 uni API 的 callback 风格包成 Promise。
@@ -60,6 +60,17 @@ export function createFileGateway(): FileGateway {
           fail: (fail: UniFail) => reject(toError(fail))
         })
       })
+    },
+    mkdir(path: string): Promise<void> {
+      return new Promise<void>((resolve, reject) => {
+        fs.mkdir({
+          dirPath: path,
+          // 递归建目录：沙箱根目录一定存在，但上层被清掉时也不会失败
+          recursive: true,
+          success: () => resolve(),
+          fail: (fail: UniFail) => reject(toError(fail))
+        })
+      })
     }
   }
 }
@@ -88,18 +99,20 @@ export function createShareGateway(): ShareGateway {
 
 export function createCameraGateway(quality: 'normal' | 'high'): CameraGateway {
   return {
-    takePhoto(): Promise<string> {
-      return new Promise<string>((resolve, reject) => {
+    pick(source: PickSource, count: number): Promise<string[]> {
+      const wanted: number = source === 'camera' ? 1 : count
+      return new Promise<string[]>((resolve, reject) => {
         uni.chooseImage({
-          count: 1,
-          sourceType: ['camera'],
+          count: wanted,
+          sourceType: [source],
           sizeType: quality === 'high' ? ['original'] : ['compressed'],
           success: (res: { tempFilePaths: string[] }) => {
             if (res.tempFilePaths.length === 0) {
-              reject(new Error('拍照未返回文件'))
+              reject(new Error('没有选到照片'))
               return
             }
-            resolve(res.tempFilePaths[0])
+            // count 在部分平台只当建议值（鸿蒙相册一次可能返回更多），这里按上限截断
+            resolve(res.tempFilePaths.slice(0, wanted))
           },
           fail: (fail: UniFail) => reject(toError(fail))
         })

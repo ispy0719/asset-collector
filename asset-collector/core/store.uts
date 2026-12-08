@@ -166,6 +166,43 @@ export function addPhoto(state: AppState, importRow: number, photo: PhotoRef): A
   return next
 }
 
+/**
+ * 删掉某一行的一张照片。删光了就退回「未采集」，但保留 remark。
+ * collectedAt 只在第一次拍照时写过，删光后要清空，否则首页/记录页会把
+ * 一个没有照片的行算成今天采集过。
+ */
+export function removePhoto(state: AppState, importRow: number, fileName: string): AppState {
+  const next: AppState = copyState(state)
+  const records: CollectionRecord[] = []
+  for (let i: number = 0; i < state.records.length; i++) {
+    const record: CollectionRecord = state.records[i]
+    if (record.importRow !== importRow) {
+      records.push(record)
+      continue
+    }
+    const photos: PhotoRef[] = []
+    for (let p: number = 0; p < record.photos.length; p++) {
+      if (record.photos[p].fileName !== fileName) {
+        photos.push(record.photos[p])
+      }
+    }
+    if (photos.length === record.photos.length) {
+      // 这张本来就不在这个记录里，原样保留
+      records.push(record)
+      continue
+    }
+    records.push({
+      importRow: record.importRow,
+      status: photos.length > 0 ? '已采集' : '未采集',
+      photos,
+      collectedAt: photos.length > 0 ? record.collectedAt : null,
+      remark: record.remark
+    } as CollectionRecord)
+  }
+  next.records = records
+  return next
+}
+
 export function removeRecord(state: AppState, importRow: number): AppState {
   const next: AppState = copyState(state)
   const records: CollectionRecord[] = []

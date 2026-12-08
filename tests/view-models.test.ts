@@ -3,6 +3,7 @@ import {
   buildCandidateRows,
   buildFieldRows,
   buildHomeSummary,
+  buildPhotoTiles,
   buildRecordRows
 } from '../asset-collector/core/view-models.uts'
 import type { AppState } from '../asset-collector/core/store.uts'
@@ -152,5 +153,41 @@ describe('buildFieldRows', () => {
 
   it('fills missing fields with an empty string', () => {
     expect(rows.filter(r => r.name === '使用部门')[0].value).toBe('')
+  })
+})
+
+describe('buildPhotoTiles', () => {
+  const record = {
+    importRow: 2,
+    status: '已采集' as const,
+    photos: [
+      { importRow: 2, fileName: '3101010001_01.jpg', takenAt: '2026-12-08T10:00:00+08:00' },
+      { importRow: 2, fileName: '3101010001_02.jpg', takenAt: '2026-12-08T10:05:00+08:00' }
+    ],
+    collectedAt: '2026-12-08T10:00:00+08:00',
+    remark: ''
+  }
+
+  it('joins the sandbox path for every photo', () => {
+    const tiles = buildPhotoTiles(record, '/data/storage/el2/base/files/photos', [])
+    expect(tiles).toHaveLength(2)
+    expect(tiles[0].path).toBe('/data/storage/el2/base/files/photos/3101010001_01.jpg')
+    expect(tiles[1].takenAt).toBe('2026-12-08T10:05:00+08:00')
+    expect(tiles[0].missing).toBe(false)
+  })
+
+  it('does not double the slash when the dir already ends with one', () => {
+    const tiles = buildPhotoTiles(record, '/sandbox/photos/', [])
+    expect(tiles[0].path).toBe('/sandbox/photos/3101010001_01.jpg')
+  })
+
+  it('marks the photos reported as missing', () => {
+    const tiles = buildPhotoTiles(record, '/sandbox/photos', ['3101010001_02.jpg'])
+    expect(tiles[0].missing).toBe(false)
+    expect(tiles[1].missing).toBe(true)
+  })
+
+  it('returns nothing for a row without a record', () => {
+    expect(buildPhotoTiles(null, '/sandbox/photos', [])).toEqual([])
   })
 })

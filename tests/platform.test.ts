@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CANCEL_PREFIX, exportAndShare, isShareCancelled } from '../asset-collector/core/platform.uts'
+import { CANCEL_PREFIX, ensureDir, exportAndShare, isPickCancelled, isShareCancelled } from '../asset-collector/core/platform.uts'
 import type { CameraGateway, FileGateway, ShareGateway } from '../asset-collector/core/platform.uts'
 import type { ExportPackage } from '../asset-collector/core/export-package.uts'
 
@@ -12,12 +12,21 @@ function pkg(name: string): ExportPackage {
   }
 }
 
-function fakeFiles(options?: { failOnWrite?: boolean }): FileGateway & { written: string[]; blobs: Map<string, Uint8Array> } {
+function fakeFiles(options?: { failOnWrite?: boolean; failOnMkdir?: boolean }): FileGateway & {
+  written: string[]
+  blobs: Map<string, Uint8Array>
+  dirs: Set<string>
+  mkdirCalls: string[]
+} {
   const written: string[] = []
   const blobs = new Map<string, Uint8Array>()
+  const dirs = new Set<string>()
+  const mkdirCalls: string[] = []
   const gateway = {
     written,
     blobs,
+    dirs,
+    mkdirCalls,
     async write(path: string, data: Uint8Array): Promise<void> {
       if (options?.failOnWrite === true) {
         throw new Error('磁盘已满')
@@ -31,10 +40,17 @@ function fakeFiles(options?: { failOnWrite?: boolean }): FileGateway & { written
       return data
     },
     async exists(path: string): Promise<boolean> {
-      return blobs.has(path)
+      return blobs.has(path) || dirs.has(path)
     },
     async remove(path: string): Promise<void> {
       blobs.delete(path)
+    },
+    async mkdir(path: string): Promise<void> {
+      if (options?.failOnMkdir === true) {
+        throw new Error('mkdir:fail no permission')
+      }
+      mkdirCalls.push(path)
+      dirs.add(path)
     }
   }
   return gateway
@@ -145,12 +161,55 @@ describe('isShareCancelled', () => {
 })
 
 describe('camera gateway contract', () => {
-  it('returns a file path', async () => {
+  it('returns the picked paths', async () => {
     const camera: CameraGateway = {
-      async takePhoto(): Promise<string> {
-        return '/sandbox/tmp/photo.jpg'
+      async pick(source: 'camera' | 'album', count: number): Promise<string[]> {
+        return source === 'camera' ? ['/sandbox/tmp/photo.jpg'] : ['/a.jpg', '/b.png'].slice(0, count)
       }
     }
-    await expect(camera.takePhoto()).resolves.toBe('/sandbox/tmp/photo.jpg')
+    await expect(camera.pick('camera', 1)).resolves.toEqual(['/sandbox/tmp/photo.jpg'])
+    await expect(camera.pick('album', 9)).resolves.toEqual(['/a.jpg', '/b.png'])
+  })
+})
+
+describe('ensureDir', () => {
+  it('creates the directory once and is a no-op afterwards', async () => {
+    const files = fakeFiles()
+    await ensureDir(files, '/sandbox/photos')
+    await ensureDir(files, '/sandbox/photos')
+    expect(files.mkdirCalls).toEqual(['/sandbox/photos'])
+    expect(Array.from(files.dirs)).toEqual(['/sandbox/photos'])
+  })
+
+  it('does not call mkdir when the directory already exists', async () => {
+    const files = fakeFiles()
+    files.dirs.add('/sandbox/photos')
+    await ensureDir(files, '/sandbox/photos')
+    expect(files.mkdirCalls).toEqual([])
+  })
+
+  it('throws a readable error when mkdir fails and the directory is still missing', async () => {
+    const files = fakeFiles({ failOnMkdir: true })
+    let caught: unknown = null
+    try {
+      await ensureDir(files, '/sandbox/photos')
+    } catch (error) {
+      caught = error
+    }
+    expect(String(caught)).toContain('创建目录失败')
+    expect(String(caught)).toContain('/sandbox/photos')
+  })
+})
+
+describe('isPickCancelled', () => {
+  it('treats the platform cancel message as a cancel', () => {
+    expect(isPickCancelled(new Error('chooseImage:fail cancel'))).toBe(true)
+    expect(isPickCancelled(new Error('chooseImage:fail CANCEL'))).toBe(true)
+  })
+
+  it('does not swallow real failures', () => {
+    expect(isPickCancelled(new Error('writeFile:fail No such file or directory'))).toBe(false)
+    expect(isPickCancelled(null)).toBe(false)
+    expect(isPickCancelled(undefined)).toBe(false)
   })
 })

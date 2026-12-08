@@ -53,6 +53,7 @@ export default {
       duplicateGroups: 0,
       photoCount: 0,
       todayCollected: 0,
+      missingPhotos: 0,
       exportMessage: ''
     }
   },
@@ -87,12 +88,20 @@ export default {
     async collectPhotoFiles(): Promise<PhotoFile[]> {
       const state = getState()
       const photos: PhotoFile[] = []
+      this.missingPhotos = 0
       for (let i: number = 0; i < state.records.length; i++) {
         const record = state.records[i]
         for (let p: number = 0; p < record.photos.length; p++) {
           const ref = record.photos[p]
-          const bytes: Uint8Array = await readPhotoBytes(ref.fileName)
-          photos.push({ importRow: record.importRow, fileName: ref.fileName, bytes })
+          // 单张照片文件缺失（删过、或沙箱被清过）不能让整包导出失败：
+          // 跳过这一张，统计出来在导出结果里告诉用户。
+          try {
+            const bytes: Uint8Array = await readPhotoBytes(ref.fileName)
+            photos.push({ importRow: record.importRow, fileName: ref.fileName, bytes })
+          } catch (error) {
+            this.missingPhotos += 1
+            console.log('照片文件缺失，导出时跳过：' + ref.fileName)
+          }
         }
       }
       const trapped = getOutsidePhotos()
@@ -122,7 +131,14 @@ export default {
         const paths: string[] = await exportAndShare(pkgs, files, share, sandboxRoot())
         uni.hideLoading()
         this.exportMessage = '已生成 ' + paths.length.toString() + ' 个 ZIP，请在分享面板里选择微信'
-        uni.showToast({ title: '已生成 ZIP', icon: 'success' })
+        if (this.missingPhotos > 0) {
+          this.exportMessage =
+            this.exportMessage + '；另有 ' + this.missingPhotos.toString() + ' 张照片文件已不在本机，未打包'
+        }
+        uni.showToast({
+          title: this.missingPhotos > 0 ? '已生成 ZIP，有照片缺失' : '已生成 ZIP',
+          icon: this.missingPhotos > 0 ? 'none' : 'success'
+        })
       } catch (error) {
         uni.hideLoading()
         if (isShareCancelled(error)) {

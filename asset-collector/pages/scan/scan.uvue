@@ -42,6 +42,7 @@ import { matchByCode } from '../../core/matcher.uts'
 import { buildCandidateRows } from '../../core/view-models.uts'
 import type { CandidateRow } from '../../core/view-models.uts'
 import { getState, addOutsidePhoto, getOutsidePhotos } from '../../core/session.uts'
+import { isPickCancelled } from '../../core/platform.uts'
 import { captureAndSave } from '../../platform/photo-store.uts'
 import CandidateCard from '../../components/CandidateCard.uvue'
 
@@ -122,18 +123,26 @@ async function captureOutside(): Promise<void> {
     for (let i: number = 0; i < trapped.length; i++) {
       existing.push(trapped[i].fileName)
     }
-    const photo = await captureAndSave(
+    const photos = await captureAndSave(
       state.settings.photoQuality,
+      'camera',
+      1,
       code,
       '',
       -(getOutsidePhotos().length + 1),
       existing,
       false
     )
-    addOutsidePhoto(photo)
-    uni.showToast({ title: '已保存：' + photo.fileName, icon: 'none' })
+    for (let i: number = 0; i < photos.length; i++) {
+      addOutsidePhoto(photos[i])
+    }
+    uni.showToast({ title: '已保存：' + photos[0].fileName, icon: 'none' })
     outsideCode.value = ''
   } catch (error) {
+    // 在相机里取消不算失败，留空就行
+    if (isPickCancelled(error)) {
+      return
+    }
     message.value = '拍照失败：' + error.toString()
   }
 }

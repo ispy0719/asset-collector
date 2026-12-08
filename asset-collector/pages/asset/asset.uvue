@@ -5,9 +5,10 @@
   <view class="page">
     <view class="card">
       <text class="code">{{ code.length > 0 ? code : '（空编号）' }}</text>
-      <text class="meta">第 {{ importRow }} 行 · 已拍 {{ photoNames.length }} 张</text>
+      <text class="meta">第 {{ importRow }} 行 · 已拍 {{ photoTiles.length }} 张</text>
       <text v-if="duplicate" class="warn">该财政编号在清单中出现多次，照片名会自动加上资产编号</text>
       <text v-if="collectedAt.length > 0" class="meta">首次采集：{{ collectedAt }}</text>
+      <text v-if="savedAt.length > 0" class="saved">已保存 {{ savedAt }}</text>
     </view>
 
     <view class="card">
@@ -19,41 +20,79 @@
         :value="row.value"
         :editable="row.editable"
         :multiline="row.multiline"
+        @edit="onEdit"
         @commit="onCommit"
       />
+      <text class="hint">改完字段点下面的「保存」。照片拍完会立刻存下来，不用另外保存。</text>
     </view>
 
     <view class="card">
-      <text class="section">照片</text>
-      <text v-if="photoNames.length === 0" class="meta">还没有拍照。拍成功至少一张后，这一行才算「已采集」。</text>
-      <view v-for="name in photoNames" :key="name" class="photo-row">
-        <text class="photo-name">{{ name }}</text>
+      <view class="photo-head">
+        <text class="section">照片</text>
+        <text class="count">{{ photoTiles.length }} 张</text>
       </view>
-      <button class="primary" @click="takePhoto">{{ photoNames.length === 0 ? '拍照' : '再拍一张' }}</button>
-      <text class="hint">照片按财政编号命名并保存在本机，导出时打包成 ZIP 发到微信。</text>
+      <text v-if="photoTiles.length === 0" class="meta">还没有拍照。拍成功至少一张后，这一行才算「已采集」。</text>
+      <view v-else class="thumbs">
+        <view v-for="(tile, index) in photoTiles" :key="tile.fileName" class="thumb-box">
+          <image
+            v-if="!tile.missing"
+            class="thumb"
+            mode="aspectFill"
+            :src="tile.path"
+            @click="previewPhoto(index)"
+          ></image>
+          <view v-else class="thumb thumb-missing">
+            <text class="thumb-missing-text">文件缺失</text>
+          </view>
+          <view class="thumb-del" @click.stop="askDeletePhoto(tile.fileName)">
+            <text class="thumb-del-text">×</text>
+          </view>
+        </view>
+      </view>
+      <view class="actions">
+        <button class="primary" :disabled="busy" @click="takePhoto">拍照</button>
+        <button class="ghost" :disabled="busy" @click="pickFromAlbum">从相册选</button>
+      </view>
+      <text class="hint">点缩略图可放大查看；拍得不清楚就点右上角的 × 删掉重拍。照片按财政编号命名存在本机，导出时打包成 ZIP 发到微信。</text>
     </view>
 
-    <button class="secondary" @click="goBack">返回</button>
+    <view class="submit-row">
+      <button class="primary" :disabled="busy" @click="saveAll">保存</button>
+      <button class="secondary" :disabled="busy" @click="goBack">返回</button>
+    </view>
+    <text class="hint center">返回时会自动保存一次，不会丢掉刚改的内容。</text>
   </view>
   </scroll-view>
 </template>
 
 <script lang="uts">
-import { buildFieldRows } from '../../core/view-models.uts'
-import type { FieldRow } from '../../core/view-models.uts'
+import { buildFieldRows, buildPhotoTiles } from '../../core/view-models.uts'
+import type { FieldRow, PhotoTile } from '../../core/view-models.uts'
 import { commitEdits } from '../../core/fields.uts'
 import type { PendingEdit } from '../../core/fields.uts'
 import {
   addPhoto,
   countSameCode,
   findAsset,
+  findRecord,
+  removePhoto,
   replaceAssetFields
 } from '../../core/store.uts'
-import type { AppState, CollectionRecord } from '../../core/store.uts'
+import type { AppState, CollectionRecord, PhotoRef } from '../../core/store.uts'
 import { getState, setState } from '../../core/session.uts'
+import { isPickCancelled } from '../../core/platform.uts'
 import { saveState } from '../../platform/persist.uts'
-import { captureAndSave } from '../../platform/photo-store.uts'
+import { captureAndSave, photoDirPath, photoExists, removePhotoFile } from '../../platform/photo-store.uts'
 import AssetField from '../../components/AssetField.uvue'
+
+function pad2(value: number): string {
+  return value < 10 ? '0' + value.toString() : value.toString()
+}
+
+function clockText(): string {
+  const d: Date = new Date()
+  return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds())
+}
 
 export default {
   components: { AssetField },
@@ -62,9 +101,14 @@ export default {
       importRow: 0,
       code: '',
       fields: [] as FieldRow[],
+      photoTiles: [] as PhotoTile[],
       photoNames: [] as string[],
       duplicate: false,
-      collectedAt: ''
+      collectedAt: '',
+      savedAt: '',
+      // 正在输入但还没提交的内容：字段名 → 草稿值。点「保存」时一次性落盘。
+      drafts: {} as Record<string, string>,
+      busy: false
     }
   },
   onLoad(options: Record<string, string>) {
@@ -73,12 +117,13 @@ export default {
     this.refresh()
   },
   methods: {
-    refresh() {
+    async refresh(): Promise<void> {
       const state: AppState = getState()
       const asset = findAsset(state, this.importRow)
       if (asset === null) {
         this.code = ''
         this.fields = []
+        this.photoTiles = []
         this.photoNames = []
         this.collectedAt = ''
         return
@@ -87,24 +132,39 @@ export default {
       this.fields = buildFieldRows(asset)
       this.duplicate = countSameCode(state, asset.code) > 1
 
+      const record: CollectionRecord | null = findRecord(state, this.importRow)
       const names: string[] = []
-      let collected: string = ''
-      for (let i: number = 0; i < state.records.length; i++) {
-        const record: CollectionRecord = state.records[i]
-        if (record.importRow !== this.importRow) {
-          continue
-        }
-        for (let p: number = 0; p < record.photos.length; p++) {
-          names.push(record.photos[p].fileName)
-        }
-        if (record.collectedAt !== null) {
-          collected = record.collectedAt
+      if (record !== null) {
+        for (let i: number = 0; i < record.photos.length; i++) {
+          names.push(record.photos[i].fileName)
         }
       }
       this.photoNames = names
-      this.collectedAt = collected
+      this.collectedAt = record !== null && record.collectedAt !== null ? record.collectedAt : ''
+
+      // 记录里写了文件名、磁盘上却没有（清过 App 数据）时，缩略图会是一块空白，
+      // 先并行探一遍，缺的格子显示「文件缺失」，让用户知道该删了重拍。
+      const probes: Promise<boolean>[] = []
+      for (let i: number = 0; i < names.length; i++) {
+        probes.push(photoExists(names[i]))
+      }
+      const missing: string[] = []
+      if (probes.length > 0) {
+        try {
+          const found: boolean[] = await Promise.all(probes)
+          for (let i: number = 0; i < found.length; i++) {
+            if (!found[i]) {
+              missing.push(names[i])
+            }
+          }
+        } catch (error) {
+          // 探测失败就当作都在，别让整页变空白；预览失败时会有提示
+          console.log('探测照片文件失败：' + error.toString())
+        }
+      }
+      this.photoTiles = buildPhotoTiles(record, photoDirPath(), missing)
     },
-    onCommit(payload: { field: string; value: string }) {
+    async onCommit(payload: { field: string; value: string }) {
       const state: AppState = getState()
       const asset = findAsset(state, this.importRow)
       if (asset === null) {
@@ -128,40 +188,236 @@ export default {
       }
       const next: AppState = replaceAssetFields(state, this.importRow, result.fields, result.changes)
       setState(next)
-      saveState(next)
+      await this.persist('保存修改失败')
       this.refresh()
     },
-    async takePhoto() {
+    /** 边打字边记草稿，真正落盘交给「保存」或失焦。 */
+    onEdit(payload: { field: string; value: string }) {
+      this.drafts[payload.field] = payload.value
+    },
+    /**
+     * 把草稿里所有跟当前值不同的字段一次性写成变更。
+     * 用一次 commitEdits 批量处理，而不是每个字段各保存一遍。
+     */
+    commitDrafts(): boolean {
+      const state: AppState = getState()
+      const asset = findAsset(state, this.importRow)
+      if (asset === null) {
+        return false
+      }
+      const edits: PendingEdit[] = []
+      for (let i: number = 0; i < this.fields.length; i++) {
+        const field: string = this.fields[i].name
+        const draft: string | undefined = this.drafts[field]
+        if (draft === undefined) {
+          continue
+        }
+        const before: string | undefined = asset.fields[field]
+        const current: string = before === undefined ? '' : before
+        if (draft !== current) {
+          edits.push({ field, before: current, after: draft } as PendingEdit)
+        }
+      }
+      if (edits.length === 0) {
+        return false
+      }
+      const result = commitEdits(
+        asset.fields,
+        edits,
+        this.importRow,
+        state.settings.collectorId,
+        new Date().toISOString()
+      )
+      if (result.changes.length === 0) {
+        return false
+      }
+      const next: AppState = replaceAssetFields(state, this.importRow, result.fields, result.changes)
+      setState(next)
+      this.refresh()
+      return true
+    },
+    /** 统一落盘并给出时间戳，保存按钮和「返回」都走这里。 */
+    async persist(failTitle: string): Promise<boolean> {
+      try {
+        await saveState(getState())
+        this.savedAt = clockText()
+        return true
+      } catch (error) {
+        uni.showModal({
+          title: failTitle,
+          content: error.toString() + '\n\n内容还在页面上，可以再点一次「保存」重试。',
+          showCancel: false,
+          confirmText: '知道了'
+        })
+        return false
+      }
+    },
+    async saveAll(): Promise<boolean> {
+      if (this.busy) {
+        return false
+      }
+      this.busy = true
+      try {
+        this.commitDrafts()
+        const ok: boolean = await this.persist('保存失败')
+        if (ok) {
+          uni.showToast({ title: '已保存', icon: 'success' })
+        }
+        return ok
+      } finally {
+        this.busy = false
+      }
+    },
+    async takePhoto(): Promise<void> {
+      await this.collect('camera', 1)
+    },
+    async pickFromAlbum(): Promise<void> {
+      await this.collect('album', 9)
+    },
+    async collect(source: 'camera' | 'album', count: number): Promise<void> {
+      if (this.busy) {
+        return
+      }
       const state: AppState = getState()
       const asset = findAsset(state, this.importRow)
       if (asset === null) {
         uni.showToast({ title: '找不到这一行资产', icon: 'none' })
         return
       }
+      this.busy = true
       try {
         const assetCode: string = asset.fields['资产编号'] === undefined ? '' : asset.fields['资产编号']
-        const photo = await captureAndSave(
+        const photos = await captureAndSave(
           state.settings.photoQuality,
+          source,
+          count,
           asset.code,
           assetCode,
           this.importRow,
           this.photoNames,
           this.duplicate
         )
-        const next: AppState = addPhoto(state, this.importRow, {
-          importRow: this.importRow,
-          fileName: photo.fileName,
-          takenAt: new Date().toISOString()
-        })
+        const now: string = new Date().toISOString()
+        // 取照片期间用户可能删了别的照片，这里必须拿最新的状态叠加，不能用 await 之前的快照
+        let next: AppState = getState()
+        for (let i: number = 0; i < photos.length; i++) {
+          const ref: PhotoRef = {
+            importRow: this.importRow,
+            fileName: photos[i].fileName,
+            takenAt: now
+          } as PhotoRef
+          next = addPhoto(next, this.importRow, ref)
+        }
         setState(next)
-        await saveState(next)
-        this.refresh()
-        uni.showToast({ title: '已保存 ' + photo.fileName, icon: 'none' })
+        try {
+          await saveState(next)
+          this.savedAt = clockText()
+        } catch (error) {
+          uni.showModal({
+            title: '照片已拍好但记录没存上',
+            content: error.toString() + '\n\n照片文件已经在手机里，可以再点一次「保存」重试写入。',
+            showCancel: false,
+            confirmText: '知道了'
+          })
+        }
+        await this.refresh()
+        uni.showToast({
+          title: photos.length > 1 ? '已保存 ' + photos.length.toString() + ' 张照片' : '已保存 1 张照片',
+          icon: 'none'
+        })
       } catch (error) {
-        uni.showToast({ title: '拍照未完成：' + error.toString(), icon: 'none' })
+        // 用户在相机/相册里按取消不算失败，不弹框
+        if (isPickCancelled(error)) {
+          return
+        }
+        // 这类错误要带原文才查得动，toast 会被截断，改用弹窗
+        uni.showModal({
+          title: '照片没存上',
+          content: error.toString() + '\n\n可以再试一次；如果一直失败，请把这段文字反馈给维护人员。',
+          showCancel: false,
+          confirmText: '知道了'
+        })
+      } finally {
+        this.busy = false
       }
     },
-    goBack() {
+    previewPhoto(index: number) {
+      // previewImage 的 current 在 App 端只认索引，所以按「有文件的照片」重新编号
+      const urls: string[] = []
+      let current: number = 0
+      for (let i: number = 0; i < this.photoTiles.length; i++) {
+        const tile: PhotoTile = this.photoTiles[i]
+        if (tile.missing) {
+          continue
+        }
+        if (i === index) {
+          current = urls.length
+        }
+        urls.push(tile.path)
+      }
+      if (urls.length === 0) {
+        uni.showToast({ title: '照片文件已不在本机，可以删掉重拍', icon: 'none' })
+        return
+      }
+      uni.previewImage({
+        urls,
+        current,
+        fail: (fail: { errMsg?: string }) => {
+          uni.showToast({
+            title: '预览失败：' + (fail.errMsg === undefined ? '未知原因' : fail.errMsg),
+            icon: 'none'
+          })
+        }
+      })
+    },
+    askDeletePhoto(fileName: string) {
+      if (this.busy) {
+        return
+      }
+      uni.showModal({
+        title: '删除这张照片？',
+        content: '删掉后这张不会进导出包，可以立刻重新拍。',
+        confirmText: '删除',
+        cancelText: '不删',
+        success: (res: { confirm: boolean }) => {
+          if (!res.confirm) {
+            return
+          }
+          this.deletePhoto(fileName)
+        }
+      })
+    },
+    /** 自己吞掉所有异常：showModal 的回调里没人接这个 Promise，抛出去就是未捕获异常。 */
+    async deletePhoto(fileName: string): Promise<void> {
+      if (this.busy) {
+        return
+      }
+      this.busy = true
+      try {
+        try {
+          await removePhotoFile(fileName)
+        } catch (error) {
+          // 文件已经不在了也要继续把记录改掉，否则页面会一直留着这张「文件缺失」
+          console.log('删除照片文件失败：' + error.toString())
+        }
+        const next: AppState = removePhoto(getState(), this.importRow, fileName)
+        setState(next)
+        await this.persist('删除后保存失败')
+        await this.refresh()
+        uni.showToast({ title: '已删除，可以重拍', icon: 'none' })
+      } catch (error) {
+        console.log('删除照片失败：' + error.toString())
+      } finally {
+        this.busy = false
+      }
+    },
+    async goBack(): Promise<void> {
+      // 先落盘再退出：用户很可能改完直接点返回。
+      // 落盘失败就留在本页，别把刚改的内容带走了。
+      const ok: boolean = await this.saveAll()
+      if (!ok) {
+        return
+      }
       uni.navigateBack({})
     }
   }
@@ -202,6 +458,11 @@ export default {
   font-size: 12px;
   color: #d97706;
 }
+.saved {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #1a8f4a;
+}
 .section {
   font-size: 14px;
   font-weight: bold;
@@ -214,22 +475,87 @@ export default {
   color: #8a9099;
   line-height: 18px;
 }
-.photo-row {
-  padding: 6px 0;
+.center {
+  text-align: center;
 }
-.photo-name {
-  font-size: 13px;
-  color: #5c6370;
+.photo-head {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+.count {
+  font-size: 12px;
+  color: #8a9099;
+}
+.thumbs {
+  flex-direction: row;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+/* 三列布局：96 + 96 + 96 + 间距 8*2 = 304，扣掉卡片内边距正好排满常见屏宽 */
+.thumb-box {
+  position: relative;
+  width: 96px;
+  height: 96px;
+  margin-right: 8px;
+  margin-bottom: 8px;
+}
+.thumb {
+  width: 96px;
+  height: 96px;
+  border-radius: 8px;
+  background-color: #f0f1f4;
+}
+.thumb-missing {
+  align-items: center;
+  justify-content: center;
+}
+.thumb-missing-text {
+  font-size: 11px;
+  color: #8a9099;
+}
+.thumb-del {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 22px;
+  height: 22px;
+  border-radius: 11px;
+  background-color: #d9363e;
+  align-items: center;
+  justify-content: center;
+}
+.thumb-del-text {
+  color: #ffffff;
+  font-size: 14px;
+  line-height: 14px;
+}
+.actions {
+  flex-direction: row;
+  margin-top: 12px;
+}
+.submit-row {
+  flex-direction: row;
+  margin-top: 4px;
 }
 .primary {
-  margin-top: 12px;
+  flex: 1;
   background-color: #1a6dff;
   color: #ffffff;
   border-radius: 8px;
   font-size: 15px;
 }
+.ghost {
+  flex: 1;
+  margin-left: 8px;
+  background-color: #eef3ff;
+  color: #1a6dff;
+  border-radius: 8px;
+  font-size: 15px;
+}
 .secondary {
-  margin-top: 8px;
+  flex: 1;
+  margin-left: 8px;
   background-color: #ffffff;
   color: #5c6370;
   border-radius: 8px;

@@ -1,5 +1,6 @@
 import type { AppState } from '../core/store.uts'
 import { deserializeState, serializeState, setState } from '../core/session.uts'
+import { ensureDir } from '../core/platform.uts'
 import { utf8Decode, utf8Encode } from '../core/zip-store.uts'
 import { createFileGateway, sandboxRoot } from './uni-adapters.uts'
 
@@ -32,13 +33,8 @@ export async function archiveState(state: AppState, stamp: string): Promise<void
   const files = createFileGateway()
   const root: string = sandboxRoot()
   const dir: string = root + ARCHIVE_DIR
-  if (!(await files.exists(dir))) {
-    try {
-      await files.write(dir + '/.keep', new Uint8Array(0))
-    } catch (error) {
-      console.log('创建归档目录失败：' + error.toString())
-    }
-  }
+  // 同样不能用「写占位文件」建目录：writeFile 不建父目录，归档会直接失败
+  await ensureDir(files, dir)
   await files.write(dir + '/state_' + stamp + '.json', utf8Encode(serializeState(state)))
 }
 

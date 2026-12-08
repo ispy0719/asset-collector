@@ -20,6 +20,14 @@
 </template>
 
 <script lang="uts">
+/**
+ * 一个可编辑字段。
+ * 两条提交路径：
+ * - 边打字边 emit('edit')，父页面把草稿记下来，点「保存」时一次性落盘；
+ * - 失焦时 emit('commit')，直接落盘一次（改完就去点别的地方，也不会丢）。
+ * 只靠失焦提交是不够的：用户改完直接点「保存」时输入框还有焦点，
+ * 鸿蒙上点按钮不一定先触发 blur，那就白点了。
+ */
 export default {
   props: {
     label: { type: String, default: '' },
@@ -27,7 +35,7 @@ export default {
     editable: { type: Boolean, default: false },
     multiline: { type: Boolean, default: false }
   },
-  emits: ['commit'],
+  emits: ['commit', 'edit'],
   data() {
     return {
       draft: ''
@@ -39,6 +47,10 @@ export default {
       handler(next: string) {
         this.draft = next
       }
+    },
+    // 跟着输入同步给父页面。父页面不会回写 value，所以不会形成循环。
+    draft(next: string) {
+      this.$emit('edit', { field: this.label, value: next })
     }
   },
   methods: {

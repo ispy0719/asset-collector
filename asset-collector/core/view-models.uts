@@ -39,6 +39,42 @@ export type FieldRow = {
   multiline: boolean
 }
 
+export type PhotoTile = {
+  fileName: string
+  /** 沙箱里的绝对路径，直接给 <image src> 和 uni.previewImage 用。 */
+  path: string
+  takenAt: string
+  /** 记录里有、磁盘上没有：App 数据被清过时会出现，这种格子只让删不让预览。 */
+  missing: boolean
+}
+
+/**
+ * 详情页的照片缩略图。
+ * missing 由调用方先用 exists() 探一遍再传进来——这里是纯函数，
+ * 不做 IO，方便单测。
+ */
+export function buildPhotoTiles(
+  record: CollectionRecord | null,
+  dir: string,
+  missing: string[]
+): PhotoTile[] {
+  const tiles: PhotoTile[] = []
+  if (record === null) {
+    return tiles
+  }
+  const prefix: string = dir.endsWith('/') ? dir : dir + '/'
+  for (let i: number = 0; i < record.photos.length; i++) {
+    const ref = record.photos[i]
+    tiles.push({
+      fileName: ref.fileName,
+      path: prefix + ref.fileName,
+      takenAt: ref.takenAt,
+      missing: missing.indexOf(ref.fileName) >= 0
+    } as PhotoTile)
+  }
+  return tiles
+}
+
 const MULTILINE_FIELDS: string[] = ['规格型号', '备注', '待报']
 
 /** 详情页按 A–V 的固定顺序渲染，只读/可编辑由字段规则决定。 */

@@ -1,6 +1,27 @@
 const DEFAULT_EXT: string = '.jpg'
 const FALLBACK_PART: string = 'asset'
 
+/** 各端相机与相册常见的图片后缀，只认这些，其余一律按 jpg 处理。 */
+const IMAGE_EXTS: string[] = ['.jpg', '.jpeg', '.png', '.webp', '.bmp', '.heic', '.heif']
+
+/**
+ * 从平台给的临时路径里取图片后缀。
+ * 相机临时文件可能没有后缀（鸿蒙上形如 /data/.../1234），取不到时按 .jpg；
+ * 相册里选到 png / heic 时保留原后缀，否则导出包里会出现「后缀是 jpg、内容不是 jpg」。
+ */
+export function photoExtension(path: string): string {
+  const slash: number = path.lastIndexOf('/')
+  const query: number = path.indexOf('?')
+  const end: number = query > slash ? query : path.length
+  const target: string = path.substring(0, end)
+  const dot: number = target.lastIndexOf('.')
+  if (dot <= slash || dot < 0) {
+    return DEFAULT_EXT
+  }
+  const lower: string = target.substring(dot).toLowerCase()
+  return IMAGE_EXTS.indexOf(lower) >= 0 ? lower : DEFAULT_EXT
+}
+
 /**
  * 去掉 Windows / Android / iOS 都不接受的文件名字符和控制字符。
  * 只影响文件名，不改变财政编号本身。
