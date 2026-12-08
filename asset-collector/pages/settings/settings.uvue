@@ -1,0 +1,27 @@
+<template>
+  <view class="page">
+    <text class="title">设置</text>
+    <text class="hint">人员代号、拍照质量、连续扫码</text>
+  </view>
+</template>
+
+<script setup lang="uts">
+</script>
+
+<style>
+.page {
+  flex: 1;
+  padding: 24px;
+  background-color: #f4f5f7;
+}
+.title {
+  font-size: 20px;
+  font-weight: bold;
+  color: #1a1a1a;
+}
+.hint {
+  margin-top: 8px;
+  font-size: 14px;
+  color: #5c6370;
+}
+</style>

@@ -1,0 +1,35 @@
+{
+  "name": "财政资产采集",
+  "appid": "__UNI__ASSETCOLLECT",
+  "description": "离线扫码、拍照、编辑资产字段，导出 ZIP 到微信",
+  "versionName": "0.1.0",
+  "versionCode": "100",
+  "transformPx": false,
+  "app": {
+    "distribute": {
+      "android": {
+        "permissions": {
+          "<uses-permission android:name=\"android.permission.CAMERA\"/>": {},
+          "<uses-permission android:name=\"android.permission.READ_EXTERNAL_STORAGE\"/>": {},
+          "<uses-permission android:name=\"android.permission.WRITE_EXTERNAL_STORAGE\"/>": {}
+        }
+      },
+      "ios": {
+        "privacyDescription": {
+          "NSCameraUsageDescription": "用于拍摄资产照片，照片仅保存在本机 App 内。",
+          "NSPhotoLibraryUsageDescription": "用于选择资产清单文件。"
+        }
+      },
+      "harmony": {
+        "permissions": [
+          "ohos.permission.CAMERA"
+        ]
+      }
+    }
+  },
+  "uni-app-x": {
+    "uvue": {
+      "flex-direction": "column"
+    }
+  }
+}

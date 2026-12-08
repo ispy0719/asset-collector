@@ -1,0 +1,27 @@
+<template>
+  <view class="page">
+    <text class="title">导入资产清单</text>
+    <text class="hint">选择 CSV UTF-8 文件</text>
+  </view>
+</template>
+
+<script setup lang="uts">
+</script>
+
+<style>
+.page {
+  flex: 1;
+  padding: 24px;
+  background-color: #f4f5f7;
+}
+.title {
+  font-size: 20px;
+  font-weight: bold;
+  color: #1a1a1a;
+}
+.hint {
+  margin-top: 8px;
+  font-size: 14px;
+  color: #5c6370;
+}
+</style>
