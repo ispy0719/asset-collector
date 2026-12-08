@@ -1,27 +1,215 @@
 <template>
   <view class="page">
-    <text class="title">导入资产清单</text>
-    <text class="hint">选择 CSV UTF-8 文件</text>
+    <view class="card">
+      <text class="title">导入资产清单</text>
+      <text class="hint">在电脑上把资产表另存为「CSV UTF-8（逗号分隔）」，传到手机后在这里选择。App 只读 CSV，不直接解析 xlsx。</text>
+      <button class="primary" :disabled="busy" @click="pickFile">选择 CSV 文件</button>
+      <text v-if="fileName.length > 0" class="file">已选择：{{ fileName }}</text>
+      <text v-if="errorText.length > 0" class="error">{{ errorText }}</text>
+    </view>
+
+    <view v-if="summary !== null" class="card">
+      <text class="section">核对结果</text>
+      <SummaryBar
+        :valid="summary.validCodes"
+        :empty-count="summary.emptyCodes"
+        :dup="summary.duplicateGroups"
+        :photos="0"
+      />
+      <text class="meta">共 {{ summary.totalRows }} 行数据</text>
+
+      <view v-if="preview.length > 0" class="anomaly-box">
+        <text class="section warn">需要留意的行（前 20 条）</text>
+        <view v-for="item in preview" :key="item.importRow.toString()" class="anomaly">
+          <text class="anomaly-row">第 {{ item.importRow }} 行</text>
+          <text class="anomaly-text">{{ item.detail }}</text>
+        </view>
+        <text v-if="summary.anomalies.length > 20" class="meta">其余 {{ summary.anomalies.length - 20 }} 条见导出的异常清单</text>
+      </view>
+
+      <button class="primary" :disabled="busy" @click="confirmImport">确认导入</button>
+      <text class="hint">导入后空编号行和重复编号行都会保留，扫码时按实际情况选择。</text>
+    </view>
   </view>
 </template>
 
 <script setup lang="uts">
+import { computed, ref } from 'vue'
+import { parseCsv } from '../../core/csv.uts'
+import { buildImport } from '../../core/importer.uts'
+import type { ImportAnomaly, ImportSummary } from '../../core/importer.uts'
+import { createEmptyState } from '../../core/store.uts'
+import { clearOutsidePhotos, getState, setState } from '../../core/session.uts'
+import { createFileGateway } from '../../platform/uni-adapters.uts'
+import { archiveState, nowStamp, saveState } from '../../platform/persist.uts'
+import { utf8Decode } from '../../core/zip-store.uts'
+import SummaryBar from '../../components/SummaryBar.uvue'
+
+const fileName = ref('')
+const errorText = ref('')
+const busy = ref(false)
+const summary = ref<ImportSummary | null>(null)
+
+const preview = computed((): ImportAnomaly[] => {
+  const current = summary.value
+  if (current === null) {
+    return []
+  }
+  return current.anomalies.slice(0, 20)
+})
+
+function pickFile() {
+  uni.chooseFile({
+    count: 1,
+    type: 'all',
+    extension: ['.csv'],
+    success: (res: { tempFilePaths: string[] }) => {
+      if (res.tempFilePaths.length === 0) {
+        errorText.value = '没有拿到文件路径'
+        return
+      }
+      readFile(res.tempFilePaths[0])
+    },
+    fail: () => {
+      errorText.value = '没有选择文件'
+    }
+  })
+}
+
+async function readFile(path: string): Promise<void> {
+  busy.value = true
+  try {
+    const files = createFileGateway()
+    const bytes: Uint8Array = await files.read(path)
+    const built: ImportSummary = buildImport(parseCsv(utf8Decode(bytes)))
+    summary.value = built
+    fileName.value = path.substring(path.lastIndexOf('/') + 1)
+    errorText.value = ''
+  } catch (error) {
+    summary.value = null
+    errorText.value = error.toString()
+  } finally {
+    busy.value = false
+  }
+}
+
+function confirmDialog(content: string): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    uni.showModal({
+      title: '确认',
+      content,
+      success: (res: { confirm: boolean }) => resolve(res.confirm),
+      fail: () => resolve(false)
+    })
+  })
+}
+
+async function confirmImport(): Promise<void> {
+  const built = summary.value
+  if (built === null) {
+    return
+  }
+  busy.value = true
+  try {
+    const current = getState()
+    if (current.assets.length > 0) {
+      const ok: boolean = await confirmDialog('再次导入会把当前清单和采集数据归档，然后使用新清单。确定继续？')
+      if (!ok) {
+        return
+      }
+      await archiveState(current, nowStamp())
+    }
+    const fresh = createEmptyState()
+    fresh.settings = current.settings
+    fresh.assets = built.assets
+    setState(fresh)
+    clearOutsidePhotos()
+    await saveState(fresh)
+    uni.showToast({ title: '导入完成', icon: 'success' })
+    uni.navigateBack({})
+  } catch (error) {
+    errorText.value = '导入失败：' + error.toString()
+  } finally {
+    busy.value = false
+  }
+}
 </script>
 
 <style>
 .page {
   flex: 1;
-  padding: 24px;
+  padding: 16px;
   background-color: #f4f5f7;
 }
+.card {
+  padding: 16px;
+  margin-bottom: 12px;
+  background-color: #ffffff;
+  border-radius: 12px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #e3e6eb;
+}
 .title {
-  font-size: 20px;
+  font-size: 18px;
   font-weight: bold;
   color: #1a1a1a;
 }
 .hint {
   margin-top: 8px;
-  font-size: 14px;
+  font-size: 13px;
   color: #5c6370;
+  line-height: 20px;
+}
+.file {
+  margin-top: 10px;
+  font-size: 13px;
+  color: #1a6dff;
+}
+.error {
+  margin-top: 10px;
+  font-size: 13px;
+  color: #d9363e;
+}
+.section {
+  font-size: 14px;
+  font-weight: bold;
+  color: #1a1a1a;
+  margin-bottom: 8px;
+}
+.warn {
+  color: #d97706;
+}
+.meta {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #8a9099;
+}
+.anomaly-box {
+  margin-top: 12px;
+}
+.anomaly {
+  flex-direction: row;
+  padding: 6px 0;
+  border-bottom-width: 1px;
+  border-bottom-style: solid;
+  border-bottom-color: #f0f1f3;
+}
+.anomaly-row {
+  width: 80px;
+  font-size: 12px;
+  color: #d97706;
+}
+.anomaly-text {
+  flex: 1;
+  font-size: 12px;
+  color: #5c6370;
+}
+.primary {
+  margin-top: 16px;
+  background-color: #1a6dff;
+  color: #ffffff;
+  border-radius: 8px;
+  font-size: 15px;
 }
 </style>

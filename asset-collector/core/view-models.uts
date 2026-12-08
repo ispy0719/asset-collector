@@ -1,0 +1,218 @@
+import type { AppState, CollectionRecord, FieldChange } from './store.uts'
+import type { ImportedAsset } from './importer.uts'
+import type { MatchResult } from './matcher.uts'
+import { ALL_FIELDS, EDITABLE_FIELDS } from './fields.uts'
+
+export type HomeSummary = {
+  collectorId: string
+  imported: boolean
+  validCodes: number
+  emptyCodes: number
+  duplicateGroups: number
+  todayCollected: number
+  photoCount: number
+}
+
+export type CandidateRow = {
+  importRow: number
+  assetCode: string
+  cardCode: string
+  name: string
+  department: string
+  location: string
+  model: string
+}
+
+export type RecordRow = {
+  importRow: number
+  code: string
+  assetCode: string
+  photoCount: number
+  changeCount: number
+  collectedAt: string | null
+}
+
+export type FieldRow = {
+  name: string
+  value: string
+  editable: boolean
+  multiline: boolean
+}
+
+const MULTILINE_FIELDS: string[] = ['规格型号', '备注', '待报']
+
+/** 详情页按 A–V 的固定顺序渲染，只读/可编辑由字段规则决定。 */
+export function buildFieldRows(asset: ImportedAsset): FieldRow[] {
+  const rows: FieldRow[] = []
+  for (let i: number = 0; i < ALL_FIELDS.length; i++) {
+    const name: string = ALL_FIELDS[i]
+    rows.push({
+      name,
+      value: fieldOf(asset, name),
+      editable: EDITABLE_FIELDS.indexOf(name) >= 0,
+      multiline: MULTILINE_FIELDS.indexOf(name) >= 0
+    })
+  }
+  return rows
+}
+
+function activeAssets(state: AppState): ImportedAsset[] {
+  if (state.archivedAt !== null) {
+    return []
+  }
+  return state.assets
+}
+
+/** 归档后当前清单不再参与统计，但历史照片数仍然保留，便于交接核对。 */
+export function buildHomeSummary(state: AppState, today: string): HomeSummary {
+  const assets: ImportedAsset[] = activeAssets(state)
+  let validCodes: number = 0
+  let emptyCodes: number = 0
+  const seen: string[] = []
+  let duplicateGroups: number = 0
+
+  for (let i: number = 0; i < assets.length; i++) {
+    const code: string = assets[i].code
+    if (code.length === 0) {
+      emptyCodes += 1
+      continue
+    }
+    validCodes += 1
+    if (seen.indexOf(code) < 0) {
+      seen.push(code)
+    }
+  }
+  for (let i: number = 0; i < seen.length; i++) {
+    let count: number = 0
+    for (let j: number = 0; j < assets.length; j++) {
+      if (assets[j].code === seen[i]) {
+        count += 1
+      }
+    }
+    if (count > 1) {
+      duplicateGroups += 1
+    }
+  }
+
+  let photoCount: number = 0
+  let todayCollected: number = 0
+  for (let i: number = 0; i < state.records.length; i++) {
+    const record: CollectionRecord = state.records[i]
+    photoCount += record.photos.length
+    if (record.collectedAt !== null && record.collectedAt.startsWith(today)) {
+      todayCollected += 1
+    }
+  }
+
+  const summary: HomeSummary = {
+    collectorId: state.settings.collectorId,
+    imported: assets.length > 0,
+    validCodes,
+    emptyCodes,
+    duplicateGroups,
+    todayCollected,
+    photoCount
+  }
+  return summary
+}
+
+function fieldOf(asset: ImportedAsset, name: string): string {
+  const value: string | undefined = asset.fields[name]
+  return value === undefined ? '' : value
+}
+
+/** 重复财政编号的候选行：把能区分资产的关键列带出来，交给现场选。 */
+export function buildCandidateRows(result: MatchResult): CandidateRow[] {
+  const rows: CandidateRow[] = []
+  for (let i: number = 0; i < result.assets.length; i++) {
+    const asset: ImportedAsset = result.assets[i]
+    rows.push({
+      importRow: asset.importRow,
+      assetCode: fieldOf(asset, '资产编号'),
+      cardCode: fieldOf(asset, '卡片编号'),
+      name: fieldOf(asset, '资产名称'),
+      department: fieldOf(asset, '使用部门'),
+      location: fieldOf(asset, '存放地点'),
+      model: fieldOf(asset, '规格型号')
+    })
+  }
+  return rows
+}
+
+function countPhotos(state: AppState, importRow: number): number {
+  for (let i: number = 0; i < state.records.length; i++) {
+    if (state.records[i].importRow === importRow) {
+      return state.records[i].photos.length
+    }
+  }
+  return 0
+}
+
+function countChanges(state: AppState, importRow: number): number {
+  let count: number = 0
+  for (let i: number = 0; i < state.changes.length; i++) {
+    if (state.changes[i].importRow === importRow) {
+      count += 1
+    }
+  }
+  return count
+}
+
+function collectedAtOf(state: AppState, importRow: number): string | null {
+  for (let i: number = 0; i < state.records.length; i++) {
+    if (state.records[i].importRow === importRow) {
+      return state.records[i].collectedAt
+    }
+  }
+  return null
+}
+
+/** 记录页数据：已采集按时间倒序在前，未采集按导入行号在后。 */
+export function buildRecordRows(state: AppState): RecordRow[] {
+  const rows: RecordRow[] = []
+  const assets: ImportedAsset[] = state.assets
+  for (let i: number = 0; i < assets.length; i++) {
+    const asset: ImportedAsset = assets[i]
+    rows.push({
+      importRow: asset.importRow,
+      code: asset.code,
+      assetCode: fieldOf(asset, '资产编号'),
+      photoCount: countPhotos(state, asset.importRow),
+      changeCount: countChanges(state, asset.importRow),
+      collectedAt: collectedAtOf(state, asset.importRow)
+    })
+  }
+
+  rows.sort((a: RecordRow, b: RecordRow): number => {
+    if (a.collectedAt === null && b.collectedAt === null) {
+      return a.importRow - b.importRow
+    }
+    if (a.collectedAt === null) {
+      return 1
+    }
+    if (b.collectedAt === null) {
+      return -1
+    }
+    if (a.collectedAt === b.collectedAt) {
+      return a.importRow - b.importRow
+    }
+    return a.collectedAt < b.collectedAt ? 1 : -1
+  })
+
+  return rows
+}
+
+export function totalChanges(state: AppState): number {
+  return state.changes.length
+}
+
+export function lastChangeAt(state: AppState): string | null {
+  let latest: string | null = null
+  for (let i: number = 0; i < state.changes.length; i++) {
+    const change: FieldChange = state.changes[i]
+    if (latest === null || change.changedAt > latest) {
+      latest = change.changedAt
+    }
+  }
+  return latest
+}

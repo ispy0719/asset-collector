@@ -24,12 +24,15 @@ function utsAsTypeScript() {
 
 export default defineConfig({
   plugins: [utsAsTypeScript()],
+  cacheDir: 'node_modules/.vite-test-cache',
   resolve: {
     extensions: ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.json', '.uts']
   },
   test: {
     include: ['tests/**/*.test.ts'],
     environment: 'node',
-    reporters: ['default']
+    reporters: ['default'],
+    // Windows 上多个 worker 并发写 vitest 的 SSR 缓存会触发 EPERM，串行执行即可避免。
+    fileParallelism: false
   }
 })

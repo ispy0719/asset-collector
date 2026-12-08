@@ -1,0 +1,55 @@
+import { nextPhotoName } from '../core/photos.uts'
+import type { PhotoFile } from '../core/export-package.uts'
+import { createCameraGateway, createFileGateway, sandboxRoot } from './uni-adapters.uts'
+
+const PHOTO_DIR: string = '/photos'
+
+function photoPath(name: string): string {
+  return sandboxRoot() + PHOTO_DIR + '/' + name
+}
+
+/**
+ * 拍一张照片并立刻落到 App 沙箱，返回可直接写进采集记录的文件名和字节。
+ * 先落盘再记账，避免“记录里有照片但文件不存在”。
+ */
+export async function captureAndSave(
+  quality: 'normal' | 'high',
+  code: string,
+  assetCode: string,
+  importRow: number,
+  existingNames: string[],
+  duplicateCode: boolean
+): Promise<PhotoFile> {
+  const camera = createCameraGateway(quality)
+  const files = createFileGateway()
+  const tempPath: string = await camera.takePhoto()
+  const bytes: Uint8Array = await files.read(tempPath)
+  const fileName: string = nextPhotoName(code, assetCode, importRow, existingNames, duplicateCode, '.jpg')
+  const dir: string = sandboxRoot() + PHOTO_DIR
+  if (!(await files.exists(dir))) {
+    try {
+      await files.write(dir + '/.keep', new Uint8Array(0))
+    } catch (error) {
+      console.log('创建照片目录失败：' + error.toString())
+    }
+  }
+  await files.write(photoPath(fileName), bytes)
+  return { importRow, fileName, bytes } as PhotoFile
+}
+
+export async function readPhotoBytes(fileName: string): Promise<Uint8Array> {
+  const files = createFileGateway()
+  return files.read(photoPath(fileName))
+}
+
+export async function removePhotoFile(fileName: string): Promise<void> {
+  const files = createFileGateway()
+  const path: string = photoPath(fileName)
+  if (await files.exists(path)) {
+    await files.remove(path)
+  }
+}
+
+export function photoFullPath(fileName: string): string {
+  return photoPath(fileName)
+}

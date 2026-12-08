@@ -3,8 +3,11 @@ import {
   addChange,
   addPhoto,
   archiveActive,
+  countSameCode,
   createEmptyState,
+  findAsset,
   removeRecord,
+  replaceAssetFields,
   setCollectorId
 } from '../asset-collector/core/store.uts'
 import type { AppState, FieldChange } from '../asset-collector/core/store.uts'
@@ -165,5 +168,59 @@ describe('archiveActive', () => {
     expect(next.archivedAt).toBe('2026-12-08T12:00:00+08:00')
     expect(next.assets).toEqual([])
     expect(state.assets).toHaveLength(1)
+  })
+})
+
+describe('replaceAssetFields', () => {
+  const base: AppState = {
+    ...createEmptyState(),
+    assets: [
+      { importRow: 2, code: '3101010001', fields: { 财政编号: '3101010001', 存放地点: '三楼' } },
+      { importRow: 3, code: '3101010002', fields: { 财政编号: '3101010002', 存放地点: '二楼' } }
+    ]
+  }
+
+  it('replaces only the targeted row', () => {
+    const next = replaceAssetFields(base, 2, { 财政编号: '3101010001', 存放地点: '四楼' }, [])
+    expect(next.assets[0].fields['存放地点']).toBe('四楼')
+    expect(next.assets[1].fields['存放地点']).toBe('二楼')
+    expect(base.assets[0].fields['存放地点']).toBe('三楼')
+  })
+
+  it('appends the supplied changes', () => {
+    const next = replaceAssetFields(base, 2, { 存放地点: '四楼' }, [change])
+    expect(next.changes).toHaveLength(1)
+    expect(next.changes[0].field).toBe('存放地点')
+  })
+
+  it('keeps existing changes and records', () => {
+    const withHistory = addChange(base, { ...change, field: '备注' })
+    const next = replaceAssetFields(withHistory, 2, { 存放地点: '四楼' }, [change])
+    expect(next.changes).toHaveLength(2)
+  })
+})
+
+describe('findAsset and countSameCode', () => {
+  it('finds a row by import row', () => {
+    const state: AppState = {
+      ...createEmptyState(),
+      assets: [{ importRow: 7, code: 'x', fields: {} }]
+    }
+    expect(findAsset(state, 7)?.code).toBe('x')
+    expect(findAsset(state, 8)).toBeNull()
+  })
+
+  it('counts how often a code appears', () => {
+    const state: AppState = {
+      ...createEmptyState(),
+      assets: [
+        { importRow: 2, code: 'A', fields: {} },
+        { importRow: 3, code: 'A', fields: {} },
+        { importRow: 4, code: 'B', fields: {} }
+      ]
+    }
+    expect(countSameCode(state, 'A')).toBe(2)
+    expect(countSameCode(state, 'B')).toBe(1)
+    expect(countSameCode(state, '')).toBe(1)
   })
 })

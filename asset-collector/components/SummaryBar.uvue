@@ -1,0 +1,60 @@
+<template>
+  <view class="bar">
+    <view class="cell">
+      <text class="number">{{ valid }}</text>
+      <text class="caption">有效编号</text>
+    </view>
+    <view class="cell">
+      <text class="number warn">{{ emptyCount }}</text>
+      <text class="caption">空编号</text>
+    </view>
+    <view class="cell">
+      <text class="number warn">{{ dup }}</text>
+      <text class="caption">重复编号</text>
+    </view>
+    <view class="cell">
+      <text class="number">{{ photos }}</text>
+      <text class="caption">照片</text>
+    </view>
+  </view>
+</template>
+
+<script lang="uts">
+export default {
+  props: {
+    valid: { type: Number, default: 0 },
+    emptyCount: { type: Number, default: 0 },
+    dup: { type: Number, default: 0 },
+    photos: { type: Number, default: 0 }
+  }
+}
+</script>
+
+<style>
+.bar {
+  flex-direction: row;
+  background-color: #ffffff;
+  border-radius: 12px;
+  padding: 12px 0;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #e3e6eb;
+}
+.cell {
+  flex: 1;
+  align-items: center;
+}
+.number {
+  font-size: 18px;
+  color: #1a1a1a;
+  font-weight: bold;
+}
+.warn {
+  color: #d97706;
+}
+.caption {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #8a9099;
+}
+</style>

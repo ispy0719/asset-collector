@@ -1,0 +1,62 @@
+import type { AppState } from '../core/store.uts'
+import { deserializeState, serializeState, setState } from '../core/session.uts'
+import { utf8Decode, utf8Encode } from '../core/zip-store.uts'
+import { createFileGateway, sandboxRoot } from './uni-adapters.uts'
+
+const STATE_FILE: string = '/state.json'
+const ARCHIVE_DIR: string = '/archive'
+
+function statePath(): string {
+  return sandboxRoot() + STATE_FILE
+}
+
+/** 把当前会话状态写回沙箱，App 被杀掉后还能恢复。 */
+export async function saveState(state: AppState): Promise<void> {
+  const files = createFileGateway()
+  await files.write(statePath(), utf8Encode(serializeState(state)))
+}
+
+export async function loadState(): Promise<boolean> {
+  const files = createFileGateway()
+  const path: string = statePath()
+  if (!(await files.exists(path))) {
+    return false
+  }
+  const bytes: Uint8Array = await files.read(path)
+  setState(deserializeState(utf8Decode(bytes)))
+  return true
+}
+
+/** 再次导入前把旧清单与采集数据留档，避免直接覆盖。 */
+export async function archiveState(state: AppState, stamp: string): Promise<void> {
+  const files = createFileGateway()
+  const root: string = sandboxRoot()
+  const dir: string = root + ARCHIVE_DIR
+  if (!(await files.exists(dir))) {
+    try {
+      await files.write(dir + '/.keep', new Uint8Array(0))
+    } catch (error) {
+      console.log('创建归档目录失败：' + error.toString())
+    }
+  }
+  await files.write(dir + '/state_' + stamp + '.json', utf8Encode(serializeState(state)))
+}
+
+export function nowStamp(): string {
+  const d: Date = new Date()
+  const pad = (value: number): string => (value < 10 ? '0' + value.toString() : value.toString())
+  return (
+    d.getFullYear().toString() +
+    pad(d.getMonth() + 1) +
+    pad(d.getDate()) +
+    '_' +
+    pad(d.getHours()) +
+    pad(d.getMinutes())
+  )
+}
+
+export function todayText(): string {
+  const d: Date = new Date()
+  const pad = (value: number): string => (value < 10 ? '0' + value.toString() : value.toString())
+  return d.getFullYear().toString() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
+}

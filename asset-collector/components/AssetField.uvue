@@ -1,0 +1,86 @@
+<template>
+  <view class="field">
+    <text class="label">{{ label }}</text>
+    <textarea
+      v-if="editable && multiline"
+      class="input multiline"
+      v-model="draft"
+      :disabled="!editable"
+      auto-height
+      @blur="onBlur"
+    />
+    <input
+      v-else-if="editable"
+      class="input"
+      v-model="draft"
+      @blur="onBlur"
+    />
+    <text v-else class="value">{{ value.length > 0 ? value : '—' }}</text>
+  </view>
+</template>
+
+<script lang="uts">
+export default {
+  props: {
+    label: { type: String, default: '' },
+    value: { type: String, default: '' },
+    editable: { type: Boolean, default: false },
+    multiline: { type: Boolean, default: false }
+  },
+  emits: ['commit'],
+  data() {
+    return {
+      draft: ''
+    }
+  },
+  watch: {
+    value: {
+      immediate: true,
+      handler(next: string) {
+        this.draft = next
+      }
+    }
+  },
+  methods: {
+    onBlur() {
+      const next: string = this.draft
+      if (next !== this.value) {
+        this.$emit('commit', { field: this.label, value: next })
+      }
+    }
+  }
+}
+</script>
+
+<style>
+.field {
+  padding: 10px 0;
+  border-bottom-width: 1px;
+  border-bottom-style: solid;
+  border-bottom-color: #e3e6eb;
+}
+.label {
+  font-size: 12px;
+  color: #8a9099;
+}
+.value {
+  margin-top: 4px;
+  font-size: 15px;
+  color: #1a1a1a;
+}
+.input {
+  margin-top: 4px;
+  height: 36px;
+  font-size: 15px;
+  color: #1a1a1a;
+  background-color: #f7f8fa;
+  border-radius: 8px;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+.multiline {
+  height: 72px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+</style>

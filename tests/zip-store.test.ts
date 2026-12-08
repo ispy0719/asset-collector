@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { createStoreZip, crc32 } from '../asset-collector/core/zip-store.uts'
+import { createStoreZip, crc32, utf8Decode, utf8Encode } from '../asset-collector/core/zip-store.uts'
 import type { ZipEntry } from '../asset-collector/core/zip-store.uts'
 
 const utf8 = (text: string): Uint8Array => new TextEncoder().encode(text)
@@ -23,8 +23,7 @@ function readZipWithPython(path: string): { ok: boolean; names: string[]; sizes:
   return JSON.parse(result.stdout.trim())
 }
 
-describe('crc32', () => {
-  it('matches the standard check value', () => {
+describe('crc32', () => {  it('matches the standard check value', () => {
     expect(crc32(utf8('123456789')) >>> 0).toBe(0xcbf43926)
   })
 
@@ -97,5 +96,21 @@ describe('createStoreZip', () => {
   it('handles an empty archive', () => {
     const zip = createStoreZip([])
     expect(zip.length).toBe(22)
+  })
+})
+
+describe('utf8 codec', () => {
+  it('round-trips chinese, ascii and emoji', () => {
+    const text = '财政编号,3101010001,ü,测'
+    expect(utf8Decode(utf8Encode(text))).toBe(text)
+  })
+
+  it('decodes the bom used by csv files', () => {
+    expect(utf8Decode(new Uint8Array([0xef, 0xbb, 0xbf, 65]))).toBe('\uFEFFA')
+  })
+
+  it('matches the platform decoder', () => {
+    const text = '资产清单_更新.csv\n第二行'
+    expect(utf8Decode(utf8Encode(text))).toBe(new TextDecoder().decode(utf8Encode(text)))
   })
 })

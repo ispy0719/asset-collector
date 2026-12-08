@@ -1,27 +1,216 @@
 <template>
   <view class="page">
-    <text class="title">扫码采集</text>
-    <text class="hint">扫描资产标签上的二维码</text>
+    <view class="card">
+      <text class="title">扫码采集</text>
+      <text class="hint">对准资产标签上的二维码。扫码只读取财政编号，不会联网。</text>
+      <button class="primary" @click="startScan">开始扫码</button>
+      <text class="hint">二维码破损时，可以在下面手动输入财政编号。</text>
+      <view class="manual">
+        <input class="manual-input" v-model="manual" placeholder="输入财政编号" />
+        <button class="secondary" @click="submitManual">查找</button>
+      </view>
+      <text v-if="message.length > 0" class="error">{{ message }}</text>
+    </view>
+
+    <view v-if="candidates.length > 0" class="card">
+      <text class="section warn">这个财政编号对应多行资产，请选择本次要采集的那一条</text>
+      <CandidateCard
+        v-for="row in candidates"
+        :key="row.importRow.toString()"
+        :row-number="row.importRow"
+        :asset-code="row.assetCode"
+        :name="row.name"
+        :department="row.department"
+        :location="row.location"
+        :model="row.model"
+        @select="openAsset"
+      />
+    </view>
+
+    <view v-if="outsideCode.length > 0" class="card">
+      <text class="section warn">清单里没有这个财政编号</text>
+      <text class="meta">编号：{{ outsideCode }}</text>
+      <text class="hint">如果这台资产确实存在，可以拍照登记为清单外资产，导出时会单独成表，不会污染原清单。</text>
+      <button class="primary" @click="captureOutside">拍照登记为清单外资产</button>
+    </view>
   </view>
 </template>
 
 <script setup lang="uts">
+import { ref } from 'vue'
+import { matchByCode } from '../../core/matcher.uts'
+import { buildCandidateRows } from '../../core/view-models.uts'
+import type { CandidateRow } from '../../core/view-models.uts'
+import { getState, addOutsidePhoto, getOutsidePhotos } from '../../core/session.uts'
+import { captureAndSave } from '../../platform/photo-store.uts'
+import CandidateCard from '../../components/CandidateCard.uvue'
+
+const candidates = ref<CandidateRow[]>([])
+const outsideCode = ref('')
+const message = ref('')
+const manual = ref('')
+
+function startScan() {
+  const state = getState()
+  if (state.settings.collectorId.length === 0) {
+    message.value = '请先在设置里填写人员代号，再开始采集'
+    return
+  }
+  if (state.assets.length === 0) {
+    message.value = '还没有导入资产清单'
+    return
+  }
+  uni.scanCode({
+    onlyFromCamera: true,
+    scanType: ['qrCode'],
+    success: (res: { result: string }) => {
+      handleCode(res.result)
+    },
+    fail: () => {
+      message.value = '扫码未完成，可以重试或手动输入编号'
+    }
+  })
+}
+
+function submitManual() {
+  handleCode(manual.value)
+  manual.value = ''
+}
+
+function handleCode(raw: string) {
+  candidates.value = []
+  outsideCode.value = ''
+  message.value = ''
+
+  const state = getState()
+  if (state.assets.length === 0) {
+    message.value = '还没有导入资产清单'
+    return
+  }
+
+  const result = matchByCode(state.assets, raw)
+  if (result.code.length === 0) {
+    message.value = '这不是有效的财政编号'
+    return
+  }
+  if (result.kind === 'unique') {
+    uni.navigateTo({ url: '/pages/asset/asset?importRow=' + result.assets[0].importRow.toString() })
+    return
+  }
+  if (result.kind === 'multiple') {
+    candidates.value = buildCandidateRows(result)
+    return
+  }
+  outsideCode.value = result.code
+  message.value = '清单外资产，可拍照后单独导出'
+}
+
+function openAsset(importRow: number) {
+  candidates.value = []
+  uni.navigateTo({ url: '/pages/asset/asset?importRow=' + importRow.toString() })
+}
+
+async function captureOutside(): Promise<void> {
+  const state = getState()
+  const code: string = outsideCode.value
+  if (code.length === 0) {
+    return
+  }
+  try {
+    const existing: string[] = []
+    const trapped = getOutsidePhotos()
+    for (let i: number = 0; i < trapped.length; i++) {
+      existing.push(trapped[i].fileName)
+    }
+    const photo = await captureAndSave(
+      state.settings.photoQuality,
+      code,
+      '',
+      -(getOutsidePhotos().length + 1),
+      existing,
+      false
+    )
+    addOutsidePhoto(photo)
+    uni.showToast({ title: '已保存：' + photo.fileName, icon: 'none' })
+    outsideCode.value = ''
+  } catch (error) {
+    message.value = '拍照失败：' + error.toString()
+  }
+}
 </script>
 
 <style>
 .page {
   flex: 1;
-  padding: 24px;
+  padding: 16px;
   background-color: #f4f5f7;
 }
+.card {
+  padding: 16px;
+  margin-bottom: 12px;
+  background-color: #ffffff;
+  border-radius: 12px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #e3e6eb;
+}
 .title {
-  font-size: 20px;
+  font-size: 18px;
   font-weight: bold;
   color: #1a1a1a;
 }
 .hint {
   margin-top: 8px;
-  font-size: 14px;
+  font-size: 13px;
   color: #5c6370;
+  line-height: 20px;
+}
+.section {
+  font-size: 14px;
+  font-weight: bold;
+  color: #1a1a1a;
+  margin-bottom: 8px;
+}
+.warn {
+  color: #d97706;
+}
+.meta {
+  margin-top: 6px;
+  font-size: 13px;
+  color: #5c6370;
+}
+.error {
+  margin-top: 10px;
+  font-size: 13px;
+  color: #d9363e;
+}
+.manual {
+  flex-direction: row;
+  margin-top: 10px;
+}
+.manual-input {
+  flex: 1;
+  height: 40px;
+  background-color: #f7f8fa;
+  border-radius: 8px;
+  padding-left: 10px;
+  padding-right: 10px;
+  font-size: 14px;
+  color: #1a1a1a;
+}
+.primary {
+  margin-top: 14px;
+  background-color: #1a6dff;
+  color: #ffffff;
+  border-radius: 8px;
+  font-size: 15px;
+}
+.secondary {
+  margin-left: 8px;
+  width: 88px;
+  background-color: #e8f0ff;
+  color: #1a6dff;
+  border-radius: 8px;
+  font-size: 14px;
 }
 </style>

@@ -71,6 +71,49 @@ export function utf8Encode(text: string): Uint8Array {
   return new Uint8Array(bytes)
 }
 
+/**
+ * 手工 UTF-8 解码，与 utf8Encode 对称，同样不依赖平台实现。
+ */
+export function utf8Decode(bytes: Uint8Array): string {
+  let out: string = ''
+  let i: number = 0
+  while (i < bytes.length) {
+    const b0: number = bytes[i]
+    if (b0 < 0x80) {
+      out += String.fromCharCode(b0)
+      i += 1
+      continue
+    }
+    if (b0 < 0xe0 && i + 1 < bytes.length) {
+      const b1: number = bytes[i + 1]
+      out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f))
+      i += 2
+      continue
+    }
+    if (b0 < 0xf0 && i + 2 < bytes.length) {
+      const b1: number = bytes[i + 1]
+      const b2: number = bytes[i + 2]
+      out += String.fromCharCode(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f))
+      i += 3
+      continue
+    }
+    if (i + 3 < bytes.length) {
+      const b1: number = bytes[i + 1]
+      const b2: number = bytes[i + 2]
+      const b3: number = bytes[i + 3]
+      const codePoint: number =
+        ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f)
+      const adjusted: number = codePoint - 0x10000
+      out += String.fromCharCode(0xd800 + (adjusted >> 10))
+      out += String.fromCharCode(0xdc00 + (adjusted & 0x3ff))
+      i += 4
+      continue
+    }
+    break
+  }
+  return out
+}
+
 function pushU16(buf: number[], value: number): void {
   buf.push(value & 0xff)
   buf.push((value >>> 8) & 0xff)

@@ -1,27 +1,231 @@
 <template>
   <view class="page">
-    <text class="title">资产详情</text>
-    <text class="hint">显示 22 列并允许修改常用字段</text>
+    <view class="card">
+      <text class="code">{{ code.length > 0 ? code : '（空编号）' }}</text>
+      <text class="meta">第 {{ importRow }} 行 · 已拍 {{ photoNames.length }} 张</text>
+      <text v-if="duplicate" class="warn">该财政编号在清单中出现多次，照片名会自动加上资产编号</text>
+      <text v-if="collectedAt.length > 0" class="meta">首次采集：{{ collectedAt }}</text>
+    </view>
+
+    <view class="card">
+      <text class="section">资产信息（灰色标签为不可修改字段）</text>
+      <AssetField
+        v-for="row in fields"
+        :key="row.name"
+        :label="row.name"
+        :value="row.value"
+        :editable="row.editable"
+        :multiline="row.multiline"
+        @commit="onCommit"
+      />
+    </view>
+
+    <view class="card">
+      <text class="section">照片</text>
+      <text v-if="photoNames.length === 0" class="meta">还没有拍照。拍成功至少一张后，这一行才算「已采集」。</text>
+      <view v-for="name in photoNames" :key="name" class="photo-row">
+        <text class="photo-name">{{ name }}</text>
+      </view>
+      <button class="primary" @click="takePhoto">{{ photoNames.length === 0 ? '拍照' : '再拍一张' }}</button>
+      <text class="hint">照片按财政编号命名并保存在本机，导出时打包成 ZIP 发到微信。</text>
+    </view>
+
+    <button class="secondary" @click="goBack">返回</button>
   </view>
 </template>
 
-<script setup lang="uts">
+<script lang="uts">
+import { buildFieldRows } from '../../core/view-models.uts'
+import type { FieldRow } from '../../core/view-models.uts'
+import { commitEdits } from '../../core/fields.uts'
+import type { PendingEdit } from '../../core/fields.uts'
+import {
+  addPhoto,
+  countSameCode,
+  findAsset,
+  getState,
+  replaceAssetFields,
+  setState
+} from '../../core/store.uts'
+import type { AppState, CollectionRecord } from '../../core/store.uts'
+import { saveState } from '../../platform/persist.uts'
+import { captureAndSave } from '../../platform/photo-store.uts'
+import AssetField from '../../components/AssetField.uvue'
+
+export default {
+  components: { AssetField },
+  data() {
+    return {
+      importRow: 0,
+      code: '',
+      fields: [] as FieldRow[],
+      photoNames: [] as string[],
+      duplicate: false,
+      collectedAt: ''
+    }
+  },
+  onLoad(options: Record<string, string>) {
+    const raw: string = options['importRow']
+    this.importRow = raw === undefined ? 0 : parseInt(raw)
+    this.refresh()
+  },
+  methods: {
+    refresh() {
+      const state: AppState = getState()
+      const asset = findAsset(state, this.importRow)
+      if (asset === null) {
+        this.code = ''
+        this.fields = []
+        this.photoNames = []
+        this.collectedAt = ''
+        return
+      }
+      this.code = asset.code
+      this.fields = buildFieldRows(asset)
+      this.duplicate = countSameCode(state, asset.code) > 1
+
+      const names: string[] = []
+      let collected: string = ''
+      for (let i: number = 0; i < state.records.length; i++) {
+        const record: CollectionRecord = state.records[i]
+        if (record.importRow !== this.importRow) {
+          continue
+        }
+        for (let p: number = 0; p < record.photos.length; p++) {
+          names.push(record.photos[p].fileName)
+        }
+        if (record.collectedAt !== null) {
+          collected = record.collectedAt
+        }
+      }
+      this.photoNames = names
+      this.collectedAt = collected
+    },
+    onCommit(payload: { field: string; value: string }) {
+      const state: AppState = getState()
+      const asset = findAsset(state, this.importRow)
+      if (asset === null) {
+        return
+      }
+      const current: string | undefined = asset.fields[payload.field]
+      const edit: PendingEdit = {
+        field: payload.field,
+        before: current === undefined ? '' : current,
+        after: payload.value
+      }
+      const result = commitEdits(
+        asset.fields,
+        [edit],
+        this.importRow,
+        state.settings.collectorId,
+        new Date().toISOString()
+      )
+      if (result.changes.length === 0) {
+        return
+      }
+      const next: AppState = replaceAssetFields(state, this.importRow, result.fields, result.changes)
+      setState(next)
+      saveState(next)
+      this.refresh()
+    },
+    async takePhoto() {
+      const state: AppState = getState()
+      const asset = findAsset(state, this.importRow)
+      if (asset === null) {
+        uni.showToast({ title: '找不到这一行资产', icon: 'none' })
+        return
+      }
+      try {
+        const assetCode: string = asset.fields['资产编号'] === undefined ? '' : asset.fields['资产编号']
+        const photo = await captureAndSave(
+          state.settings.photoQuality,
+          asset.code,
+          assetCode,
+          this.importRow,
+          this.photoNames,
+          this.duplicate
+        )
+        const next: AppState = addPhoto(state, this.importRow, {
+          importRow: this.importRow,
+          fileName: photo.fileName,
+          takenAt: new Date().toISOString()
+        })
+        setState(next)
+        await saveState(next)
+        this.refresh()
+        uni.showToast({ title: '已保存 ' + photo.fileName, icon: 'none' })
+      } catch (error) {
+        uni.showToast({ title: '拍照未完成：' + error.toString(), icon: 'none' })
+      }
+    },
+    goBack() {
+      uni.navigateBack({})
+    }
+  }
+}
 </script>
 
 <style>
 .page {
   flex: 1;
-  padding: 24px;
+  padding: 16px;
   background-color: #f4f5f7;
 }
-.title {
+.card {
+  padding: 16px;
+  margin-bottom: 12px;
+  background-color: #ffffff;
+  border-radius: 12px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #e3e6eb;
+}
+.code {
   font-size: 20px;
   font-weight: bold;
   color: #1a1a1a;
 }
+.meta {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #8a9099;
+}
+.warn {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #d97706;
+}
+.section {
+  font-size: 14px;
+  font-weight: bold;
+  color: #1a1a1a;
+  margin-bottom: 6px;
+}
 .hint {
   margin-top: 8px;
-  font-size: 14px;
+  font-size: 12px;
+  color: #8a9099;
+  line-height: 18px;
+}
+.photo-row {
+  padding: 6px 0;
+}
+.photo-name {
+  font-size: 13px;
   color: #5c6370;
+}
+.primary {
+  margin-top: 12px;
+  background-color: #1a6dff;
+  color: #ffffff;
+  border-radius: 8px;
+  font-size: 15px;
+}
+.secondary {
+  margin-top: 8px;
+  background-color: #ffffff;
+  color: #5c6370;
+  border-radius: 8px;
+  font-size: 15px;
 }
 </style>

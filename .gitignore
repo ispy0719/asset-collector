@@ -10,3 +10,5 @@ tests/fixtures/merge_out/
 *.log
 .DS_Store
 tests/.tmp/
+.tmp-run/
+.tmp-run/

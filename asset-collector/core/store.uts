@@ -186,6 +186,58 @@ export function archiveActive(state: AppState, archivedAt: string): AppState {
   return next
 }
 
+/** 替换某一行的字段，并把这一批变更追加到变更记录。 */
+export function replaceAssetFields(
+  state: AppState,
+  importRow: number,
+  fields: Record<string, string>,
+  changes: FieldChange[]
+): AppState {
+  const next: AppState = copyState(state)
+  const assets: ImportedAsset[] = []
+  for (let i: number = 0; i < state.assets.length; i++) {
+    const asset: ImportedAsset = state.assets[i]
+    if (asset.importRow === importRow) {
+      assets.push({ importRow: asset.importRow, code: asset.code, fields })
+    } else {
+      assets.push(asset)
+    }
+  }
+  next.assets = assets
+  const merged: FieldChange[] = []
+  for (let i: number = 0; i < state.changes.length; i++) {
+    merged.push(state.changes[i])
+  }
+  for (let i: number = 0; i < changes.length; i++) {
+    merged.push(changes[i])
+  }
+  next.changes = merged
+  return next
+}
+
+export function findAsset(state: AppState, importRow: number): ImportedAsset | null {
+  for (let i: number = 0; i < state.assets.length; i++) {
+    if (state.assets[i].importRow === importRow) {
+      return state.assets[i]
+    }
+  }
+  return null
+}
+
+/** 同一财政编号在清单里出现的次数，用于判断照片名是否要加资产编号后缀。 */
+export function countSameCode(state: AppState, code: string): number {
+  if (code.length === 0) {
+    return 1
+  }
+  let count: number = 0
+  for (let i: number = 0; i < state.assets.length; i++) {
+    if (state.assets[i].code === code) {
+      count += 1
+    }
+  }
+  return count
+}
+
 export function findRecord(state: AppState, importRow: number): CollectionRecord | null {
   for (let i: number = 0; i < state.records.length; i++) {
     if (state.records[i].importRow === importRow) {

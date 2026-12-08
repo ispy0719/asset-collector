@@ -1,0 +1,72 @@
+import type { AppState } from './store.uts'
+import { createEmptyState } from './store.uts'
+import type { PhotoFile } from './export-package.uts'
+
+/**
+ * 进程内会话：所有页面共享同一份 AppState。
+ * 页面只通过 setState 替换整个对象，避免就地修改导致 Vue 不刷新。
+ */
+let currentState: AppState = createEmptyState()
+let outsidePhotos: PhotoFile[] = []
+
+export function getState(): AppState {
+  return currentState
+}
+
+export function setState(next: AppState): void {
+  currentState = next
+}
+
+export function resetSession(): void {
+  currentState = createEmptyState()
+  outsidePhotos = []
+}
+
+/** 清单外资产的照片：importRow 使用负数占位，导出时按“不在清单内”处理。 */
+export function getOutsidePhotos(): PhotoFile[] {
+  return outsidePhotos
+}
+
+export function addOutsidePhoto(photo: PhotoFile): void {
+  const next: PhotoFile[] = []
+  for (let i: number = 0; i < outsidePhotos.length; i++) {
+    next.push(outsidePhotos[i])
+  }
+  next.push(photo)
+  outsidePhotos = next
+}
+
+export function clearOutsidePhotos(): void {
+  outsidePhotos = []
+}
+
+export function serializeState(state: AppState): string {
+  return JSON.stringify(state)
+}
+
+export function deserializeState(text: string): AppState {
+  if (text.trim().length === 0) {
+    return createEmptyState()
+  }
+  const parsed = JSON.parse(text) as AppState
+  const base: AppState = createEmptyState()
+  if (parsed.assets !== undefined && parsed.assets !== null) {
+    base.assets = parsed.assets
+  }
+  if (parsed.records !== undefined && parsed.records !== null) {
+    base.records = parsed.records
+  }
+  if (parsed.changes !== undefined && parsed.changes !== null) {
+    base.changes = parsed.changes
+  }
+  if (parsed.settings !== undefined && parsed.settings !== null) {
+    base.settings = parsed.settings
+  }
+  if (parsed.archivedAt !== undefined) {
+    base.archivedAt = parsed.archivedAt
+  }
+  if (parsed.schemaVersion !== undefined) {
+    base.schemaVersion = parsed.schemaVersion
+  }
+  return base
+}

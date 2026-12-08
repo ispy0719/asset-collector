@@ -1,0 +1,65 @@
+<template>
+  <view class="card" @click="onSelect">
+    <view class="head">
+      <text class="row">第 {{ rowNumber }} 行</text>
+      <text class="asset-code">{{ assetCode.length > 0 ? assetCode : '无资产编号' }}</text>
+    </view>
+    <text class="name">{{ name.length > 0 ? name : '（无资产名称）' }}</text>
+    <text class="meta">{{ department.length > 0 ? department : '无部门' }} · {{ location.length > 0 ? location : '无存放地点' }}</text>
+    <text v-if="model.length > 0" class="meta">规格：{{ model }}</text>
+  </view>
+</template>
+
+<script lang="uts">
+export default {
+  props: {
+    rowNumber: { type: Number, default: 0 },
+    assetCode: { type: String, default: '' },
+    name: { type: String, default: '' },
+    department: { type: String, default: '' },
+    location: { type: String, default: '' },
+    model: { type: String, default: '' }
+  },
+  emits: ['select'],
+  methods: {
+    onSelect() {
+      this.$emit('select', this.rowNumber)
+    }
+  }
+}
+</script>
+
+<style>
+.card {
+  padding: 12px;
+  margin-bottom: 10px;
+  background-color: #ffffff;
+  border-radius: 12px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #e3e6eb;
+}
+.head {
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+}
+.row {
+  font-size: 12px;
+  color: #8a9099;
+}
+.asset-code {
+  font-size: 13px;
+  color: #1a6dff;
+}
+.name {
+  margin-top: 6px;
+  font-size: 16px;
+  color: #1a1a1a;
+}
+.meta {
+  margin-top: 4px;
+  font-size: 13px;
+  color: #5c6370;
+}
+</style>
