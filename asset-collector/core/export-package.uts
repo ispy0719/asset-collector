@@ -11,6 +11,8 @@ import type { AppState, CollectionRecord, FieldChange } from './store.uts'
 import { collectorIdError } from './store.uts'
 import type { ZipEntry } from './zip-store.uts'
 import { createStoreZip, utf8Encode } from './zip-store.uts'
+import { charCode } from './chars.uts'
+import { textOrEmpty } from './text.uts'
 
 export const DEFAULT_MAX_RECORDS: number = 500
 
@@ -37,7 +39,7 @@ const CSV_OUTSIDE: string = '清单外资产.csv'
 function normalizeStamp(now: string): string {
   let out: string = ''
   for (let i: number = 0; i < now.length; i++) {
-    const c: number = now.charCodeAt(i)
+    const c: number = charCode(now, i)
     const keep: boolean =
       (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95
     if (keep) {
@@ -47,7 +49,7 @@ function normalizeStamp(now: string): string {
   return out
 }
 
-function summarize(assets: ImportedAsset[]): ImportSummary {
+function summarize(assets: ImportedAsset[], columns: string[]): ImportSummary {
   const codeCount: Map<string, ImportedAsset[]> = new Map<string, ImportedAsset[]>()
   let emptyCodes: number = 0
   let validCodes: number = 0
@@ -85,7 +87,7 @@ function summarize(assets: ImportedAsset[]): ImportSummary {
         importRow: asset.importRow,
         kind: 'empty_code',
         code: '',
-        assetCode: asset.fields['资产编号'] === undefined ? '' : asset.fields['资产编号'],
+        assetCode: textOrEmpty(asset.fields['资产编号']),
         detail: '财政编号为空，无法扫码匹配'
       } as ImportAnomaly)
       continue
@@ -96,7 +98,7 @@ function summarize(assets: ImportedAsset[]): ImportSummary {
         importRow: asset.importRow,
         kind: 'duplicate_code',
         code: asset.code,
-        assetCode: asset.fields['资产编号'] === undefined ? '' : asset.fields['资产编号'],
+        assetCode: textOrEmpty(asset.fields['资产编号']),
         detail: '财政编号重复，共 ' + bucket.length.toString() + ' 行，扫码后需人工选择'
       } as ImportAnomaly)
     }
@@ -108,7 +110,8 @@ function summarize(assets: ImportedAsset[]): ImportSummary {
     emptyCodes,
     duplicateGroups,
     anomalies,
-    assets
+    assets,
+    columns
   } as ImportSummary
 }
 
@@ -164,7 +167,8 @@ function assemble(
     records,
     changes,
     settings: state.settings,
-    archivedAt: state.archivedAt
+    archivedAt: state.archivedAt,
+    columns: state.columns
   }
 
   const entries: ZipEntry[] = []
@@ -178,7 +182,7 @@ function assemble(
   addCsv(CSV_UPDATED, buildUpdatedCsv(sub))
   addCsv(CSV_CHANGES, buildChangesCsv(sub))
   addCsv(CSV_RELATIONS, buildRelationsCsv(sub))
-  addCsv(CSV_ANOMALIES, buildAnomaliesCsv(summarize(assets), state.settings.collectorId))
+  addCsv(CSV_ANOMALIES, buildAnomaliesCsv(summarize(assets, state.columns), state.settings.collectorId))
   addCsv(CSV_OUTSIDE, buildOutsideCsv(outside))
 
   const photoZipEntries: ZipEntry[] = photoEntries(photos, used)
@@ -203,7 +207,9 @@ export function buildExportPackages(
   state: AppState,
   photos: PhotoFile[],
   now: string,
-  maxRecords?: number
+  // 必须给默认值：UTS 不会为可选参数生成 Kotlin 默认参数，
+  // 只传三参的调用点会报 "No value passed for parameter 'maxRecords'"。
+  maxRecords: number = DEFAULT_MAX_RECORDS
 ): ExportPackage[] {
   const collectorId: string = state.settings.collectorId
   const idError: string | null = collectorIdError(collectorId)
@@ -211,7 +217,11 @@ export function buildExportPackages(
     throw new Error(idError)
   }
 
-  const limit: number = maxRecords === undefined ? DEFAULT_MAX_RECORDS : maxRecords
+  // maxRecords 省略、为 null（ArkTS 缺键可能给 null）或非正数时，一律退回默认上限。
+  // 否则 limit=null 会让 Math.ceil(len/null)=Infinity，导出时无限拆包。
+  const limit: number = maxRecords == null || maxRecords <= 0
+    ? DEFAULT_MAX_RECORDS
+    : maxRecords
   const stamp: string = normalizeStamp(now)
 
   const collectedRows: number[] = []

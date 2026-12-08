@@ -185,4 +185,18 @@ describe('parseSheetFile', () => {
     const yellow = Buffer.from('', 'utf8')
     expect(() => parseSheetFile(new Uint8Array(yellow), '/tmp/empty.csv')).toThrow(/空/)
   })
+
+  it('22 列无二维码的原始台账能解析并直接导入，末列全空不截断表头', () => {
+    const result = parseSheetFile(fixture('ledger-22col.xlsx'), '/tmp/ledger-22col.xlsx')
+    expect(result.format).toBe('xlsx')
+    expect(result.table.headers).toHaveLength(22)
+    expect(result.table.headers).not.toContain('二维码')
+    expect(result.table.headers[21]).toBe('待报')
+    const summary = buildImport(result.table)
+    expect(summary.totalRows).toBe(3)
+    expect(summary.columns).toEqual(result.table.headers)
+
+    const fromXls = parseSheetFile(fixture('ledger-22col.xls'), '/tmp/ledger-22col.xls')
+    expect(fromXls.table.headers).toEqual(result.table.headers)
+  })
 })

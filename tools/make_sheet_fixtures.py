@@ -6,7 +6,7 @@
     .venv/Scripts/python.exe tools/make_sheet_fixtures.py
 
 样本刻意覆盖：中文、共享字符串、内联字符串、数字、负数、小数、日期、
-布尔、空单元格、含逗号与引号的文本、含换行的文本，以及一张 23 列的台账表。
+布尔、空单元格、含逗号与引号的文本、含换行的文本，以及 23 列旧模板 / 22 列无二维码原始台账各一张。
 """
 from __future__ import annotations
 
@@ -365,10 +365,22 @@ def write_zip(path: str) -> None:
 
 def main() -> None:
     os.makedirs(OUT, exist_ok=True)
+    # 22 列无二维码的原始台账：末列「待报」全空，用来回归「原始文件必须支持上传」
+    # 以及全空末列不会把表头探测截断。
+    qr_pos = LEDGER_HEADERS.index("二维码")
+    headers_22 = [h for h in LEDGER_HEADERS if h != "二维码"]
+    rows_22 = [[v for i, v in enumerate(row) if i != qr_pos] for row in LEDGER_ROWS]
+    # 真实原始台账的末列「待报」通常整列是空的。这里强制清空末列，才真的回归
+    # 「全空末列不会把表头探测截断」——照抄原行数据时末列有值，等于没测到。
+    for row in rows_22:
+        if row:
+            row[-1] = ""
     write_xlsx(os.path.join(OUT, "mixed.xlsx"), MIXED_HEADERS, MIXED_ROWS)
     write_xlsx(os.path.join(OUT, "ledger.xlsx"), LEDGER_HEADERS, LEDGER_ROWS)
+    write_xlsx(os.path.join(OUT, "ledger-22col.xlsx"), headers_22, rows_22)
     write_xls(os.path.join(OUT, "mixed.xls"), MIXED_HEADERS, MIXED_ROWS)
     write_xls(os.path.join(OUT, "ledger.xls"), LEDGER_HEADERS, LEDGER_ROWS)
+    write_xls(os.path.join(OUT, "ledger-22col.xls"), headers_22, rows_22)
     write_big_xls(os.path.join(OUT, "big.xls"))
     write_manual_xlsx(os.path.join(OUT, "manual-inline.xlsx"))
     write_shared_xlsx(os.path.join(OUT, "manual-shared.xlsx"))

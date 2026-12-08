@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { CANCEL_PREFIX, ensureDir, exportAndShare, isPickCancelled, isShareCancelled } from '../asset-collector/core/platform.uts'
-import type { CameraGateway, FileGateway, ShareGateway } from '../asset-collector/core/platform.uts'
+import { CANCEL_PREFIX, ensureDir, exportAndShare, exportPackages, isPickCancelled, isShareCancelled } from '../asset-collector/core/platform.uts'
+import type { FileGateway, ShareGateway } from '../asset-collector/core/platform.uts'
 import type { ExportPackage } from '../asset-collector/core/export-package.uts'
 
 function pkg(name: string): ExportPackage {
@@ -51,18 +51,31 @@ function fakeFiles(options?: { failOnWrite?: boolean; failOnMkdir?: boolean }): 
       }
       mkdirCalls.push(path)
       dirs.add(path)
+    },
+    async copy(from: string, to: string): Promise<void> {
+      const data = blobs.get(from)
+      if (data === undefined) {
+        throw new Error('copy:fail 源文件不存在')
+      }
+      blobs.set(to, data)
     }
   }
   return gateway
 }
 
 function fakeShare(options?: { cancelOn?: number; failWith?: string }):
-  ShareGateway & { shared: string[]; titles: string[] } {
+  ShareGateway & { shared: string[]; titles: string[]; texts: string[]; opened: string[]; copied: string[] } {
   const shared: string[] = []
   const titles: string[] = []
+  const texts: string[] = []
+  const opened: string[] = []
+  const copied: string[] = []
   return {
     shared,
     titles,
+    texts,
+    opened,
+    copied,
     async shareFile(path: string, title: string): Promise<void> {
       if (options?.failWith !== undefined) {
         throw new Error(options.failWith)
@@ -73,6 +86,16 @@ function fakeShare(options?: { cancelOn?: number; failWith?: string }):
       }
       shared.push(path)
       titles.push(title)
+    },
+    async shareText(text: string, title: string): Promise<void> {
+      texts.push(text)
+      titles.push(title)
+    },
+    async openWithSystem(path: string): Promise<void> {
+      opened.push(path)
+    },
+    async copyPath(path: string): Promise<void> {
+      copied.push(path)
     }
   }
 }
@@ -153,22 +176,50 @@ describe('exportAndShare', () => {
   })
 })
 
+describe('exportPackages', () => {
+  it('只把 ZIP 写盘并返回完整路径，不发起任何分享', async () => {
+    const files = fakeFiles()
+    const share = fakeShare()
+    const paths = await exportPackages([pkg('a.zip'), pkg('b.zip')], files, '/sandbox/export')
+    expect(paths).toEqual(['/sandbox/export/a.zip', '/sandbox/export/b.zip'])
+    expect(files.written).toEqual(paths)
+    expect(share.shared).toEqual([])
+    expect(share.texts).toEqual([])
+    expect(share.opened).toEqual([])
+    expect(share.copied).toEqual([])
+  })
+
+  it('空包直接拒绝，不写任何文件', async () => {
+    const files = fakeFiles()
+    await expect(exportPackages([], files, '/sandbox')).rejects.toThrowError(/导出包为空/)
+    expect(files.written).toEqual([])
+  })
+
+  it('写盘失败直接抛错，不返回半成品路径', async () => {
+    const files = fakeFiles({ failOnWrite: true })
+    await expect(exportPackages([pkg('a.zip')], files, '/sandbox')).rejects.toThrowError(/磁盘已满/)
+  })
+
+  it('baseDir 末尾斜杠不会拼出双斜杠', async () => {
+    const files = fakeFiles()
+    const paths = await exportPackages([pkg('a.zip')], files, '/sandbox/')
+    expect(paths).toEqual(['/sandbox/a.zip'])
+  })
+
+  it('同名文件已存在时加序号，不静默覆盖上一个包', async () => {
+    const files = fakeFiles()
+    files.blobs.set('/sandbox/a.zip', new Uint8Array([1]))
+    const paths = await exportPackages([pkg('a.zip')], files, '/sandbox')
+    expect(paths).toEqual(['/sandbox/a_2.zip'])
+    // 原来那个包必须还在
+    expect(files.blobs.has('/sandbox/a.zip')).toBe(true)
+  })
+})
+
 describe('isShareCancelled', () => {
   it('is false for unrelated errors', () => {
     expect(isShareCancelled(new Error('磁盘已满'))).toBe(false)
     expect(isShareCancelled(null)).toBe(false)
-  })
-})
-
-describe('camera gateway contract', () => {
-  it('returns the picked paths', async () => {
-    const camera: CameraGateway = {
-      async pick(source: 'camera' | 'album', count: number): Promise<string[]> {
-        return source === 'camera' ? ['/sandbox/tmp/photo.jpg'] : ['/a.jpg', '/b.png'].slice(0, count)
-      }
-    }
-    await expect(camera.pick('camera', 1)).resolves.toEqual(['/sandbox/tmp/photo.jpg'])
-    await expect(camera.pick('album', 9)).resolves.toEqual(['/a.jpg', '/b.png'])
   })
 })
 

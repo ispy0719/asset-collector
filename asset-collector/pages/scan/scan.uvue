@@ -51,33 +51,8 @@ const outsideCode = ref('')
 const message = ref('')
 const manual = ref('')
 
-function startScan() {
-  const state = getState()
-  if (state.settings.collectorId.length === 0) {
-    message.value = '请先在设置里填写人员代号，再开始采集'
-    return
-  }
-  if (state.assets.length === 0) {
-    message.value = '还没有导入资产清单'
-    return
-  }
-  uni.scanCode({
-    onlyFromCamera: true,
-    scanType: ['qrCode'],
-    success: (res: { result: string }) => {
-      handleCode(res.result)
-    },
-    fail: () => {
-      message.value = '扫码未完成，可以重试或手动输入编号'
-    }
-  })
-}
-
-function submitManual() {
-  handleCode(manual.value)
-  manual.value = ''
-}
-
+// handleCode 必须定义在 startScan 之前：<script setup> 编译成 Kotlin 的局部函数，
+// 后面的局部函数对前面不可见，扫码回调里引用会报 Unresolved reference 'handleCode'。
 function handleCode(raw: string) {
   candidates.value = []
   outsideCode.value = ''
@@ -104,6 +79,35 @@ function handleCode(raw: string) {
   }
   outsideCode.value = result.code
   message.value = '清单外资产，可拍照后单独导出'
+}
+
+function startScan() {
+  const state = getState()
+  if (state.settings.collectorId.length === 0) {
+    message.value = '请先在设置里填写人员代号，再开始采集'
+    return
+  }
+  if (state.assets.length === 0) {
+    message.value = '还没有导入资产清单'
+    return
+  }
+  uni.scanCode({
+    onlyFromCamera: true,
+    scanType: ['qrCode'],
+    // 回调形参不写注解：让 UTS 按 uni 的 d.ts 推断成 ScanCodeSuccess，
+    // 自定义的 ScanResult 在 Kotlin 侧是另一个类，会类型不匹配。
+    success: (res) => {
+      handleCode(res.result)
+    },
+    fail: () => {
+      message.value = '扫码未完成，可以重试或手动输入编号'
+    }
+  })
+}
+
+function submitManual() {
+  handleCode(manual.value)
+  manual.value = ''
 }
 
 function openAsset(importRow: number) {

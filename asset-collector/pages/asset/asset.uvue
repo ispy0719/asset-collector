@@ -53,7 +53,7 @@
         <button class="primary" :disabled="busy" @click="takePhoto">拍照</button>
         <button class="ghost" :disabled="busy" @click="pickFromAlbum">从相册选</button>
       </view>
-      <text class="hint">点缩略图可放大查看；拍得不清楚就点右上角的 × 删掉重拍。照片按财政编号命名存在本机，导出时打包成 ZIP 发到微信。</text>
+      <text class="hint">点缩略图可放大查看；拍得不清楚就点右上角的 × 删掉重拍。照片按财政编号命名存在本机，首页「导出并发送」会打包成 ZIP 存在手机里，再选一种方式发给电脑。</text>
     </view>
 
     <view class="submit-row">
@@ -69,6 +69,8 @@
 import { buildFieldRows, buildPhotoTiles } from '../../core/view-models.uts'
 import type { FieldRow, PhotoTile } from '../../core/view-models.uts'
 import { commitEdits } from '../../core/fields.uts'
+import { emptyRecord } from '../../core/records.uts'
+import { textOrEmpty } from '../../core/text.uts'
 import type { PendingEdit } from '../../core/fields.uts'
 import {
   addPhoto,
@@ -84,6 +86,7 @@ import { isPickCancelled } from '../../core/platform.uts'
 import { saveState } from '../../platform/persist.uts'
 import { captureAndSave, photoDirPath, photoExists, removePhotoFile } from '../../platform/photo-store.uts'
 import AssetField from '../../components/AssetField.uvue'
+import type { FieldEdit } from '../../platform/uni-callbacks.uts'
 
 function pad2(value: number): string {
   return value < 10 ? '0' + value.toString() : value.toString()
@@ -93,6 +96,22 @@ function clockText(): string {
   const d: Date = new Date()
   return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds())
 }
+
+/**
+ * 正在输入但还没提交的内容：字段名 → 草稿值，点「保存」时一次性落盘。
+ *
+ * 放在模块作用域而不是 data() 里：data() 返回的对象在 Kotlin 侧是
+ * UTSJSONObject，页面属性会被声明成 `Any? by $data`，索引赋值直接报
+ * "No 'set' operator method providing array access"。
+ * 进页面时在 onLoad 里重置，避免上一行的草稿串到下一行。
+ */
+let draftValues: Record<string, string> = emptyRecord()
+/**
+ * 草稿属于哪一行。模块作用域的变量在页面实例被复用时不会自己清空
+ * （页面栈缓存、后台恢复、reLaunch 同一 URL 都不会再触发 onLoad），
+ * 用它判断「这次显示的还是不是原来那一行」，不同就重置。
+ */
+let draftOwner: number = -1
 
 export default {
   components: { AssetField },
@@ -106,15 +125,45 @@ export default {
       duplicate: false,
       collectedAt: '',
       savedAt: '',
-      // 正在输入但还没提交的内容：字段名 → 草稿值。点「保存」时一次性落盘。
-      drafts: {} as Record<string, string>,
       busy: false
     }
   },
-  onLoad(options: Record<string, string>) {
-    const raw: string = options['importRow']
-    this.importRow = raw === undefined ? 0 : parseInt(raw)
+  onLoad(options: OnLoadOptions) {
+    // OnLoadOptions 就是 UTSJSONObject，Kotlin 侧索引取值是 Any?，
+    // 不能直接声明成 string；用 getString 拿 String? 更明确。
+    const raw: string | null = options.getString('importRow')
+    draftValues = emptyRecord()
+    this.importRow = raw == null ? 0 : parseInt(raw)
+    draftOwner = this.importRow
     this.refresh()
+  },
+  /**
+   * 页面实例被复用时 onLoad 不会再触发，靠 onShow 兜一次：草稿归属的行变了就重置。
+   * 只比行号、不在每次 onShow 都清空——去拍照会触发 onHide/onShow，
+   * 每次都清会把用户刚敲的内容抹掉。
+   */
+  onShow() {
+    if (draftOwner === this.importRow) {
+      return
+    }
+    draftValues = emptyRecord()
+    draftOwner = this.importRow
+    this.refresh()
+  },
+  /**
+   * 系统导航栏的返回箭头和侧滑手势都不经过页面里的「返回」按钮，也不保证让
+   * 输入框失焦（鸿蒙上点按钮不一定触发 blur）。不兜底的话，用户改完字段直接
+   * 返回就会丢内容——这正是之前「找不到保存按钮」那轮的同类问题。
+   *
+   * onBackPress 是同步钩子，这里只发起保存、不等结果，导航照常放行；
+   * saveState 是写文件，页面随后被销毁也不影响落盘。
+   */
+  onBackPress(): boolean {
+    this.saveSilently()
+    return false
+  },
+  onUnload() {
+    this.saveSilently()
   },
   methods: {
     async refresh(): Promise<void> {
@@ -129,7 +178,7 @@ export default {
         return
       }
       this.code = asset.code
-      this.fields = buildFieldRows(asset)
+      this.fields = buildFieldRows(asset, state.columns)
       this.duplicate = countSameCode(state, asset.code) > 1
 
       const record: CollectionRecord | null = findRecord(state, this.importRow)
@@ -164,16 +213,16 @@ export default {
       }
       this.photoTiles = buildPhotoTiles(record, photoDirPath(), missing)
     },
-    async onCommit(payload: { field: string; value: string }) {
+    async onCommit(payload: FieldEdit) {
       const state: AppState = getState()
       const asset = findAsset(state, this.importRow)
       if (asset === null) {
         return
       }
-      const current: string | undefined = asset.fields[payload.field]
+      const current: string | null = asset.fields[payload.field]
       const edit: PendingEdit = {
         field: payload.field,
-        before: current === undefined ? '' : current,
+        before: current == null ? '' : current,
         after: payload.value
       }
       const result = commitEdits(
@@ -181,7 +230,8 @@ export default {
         [edit],
         this.importRow,
         state.settings.collectorId,
-        new Date().toISOString()
+        new Date().toISOString(),
+        state.columns
       )
       if (result.changes.length === 0) {
         return
@@ -192,8 +242,8 @@ export default {
       this.refresh()
     },
     /** 边打字边记草稿，真正落盘交给「保存」或失焦。 */
-    onEdit(payload: { field: string; value: string }) {
-      this.drafts[payload.field] = payload.value
+    onEdit(payload: FieldEdit) {
+      draftValues[payload.field] = payload.value
     },
     /**
      * 把草稿里所有跟当前值不同的字段一次性写成变更。
@@ -208,12 +258,12 @@ export default {
       const edits: PendingEdit[] = []
       for (let i: number = 0; i < this.fields.length; i++) {
         const field: string = this.fields[i].name
-        const draft: string | undefined = this.drafts[field]
-        if (draft === undefined) {
+        const draft: string | null = draftValues[field]
+        if (draft == null) {
           continue
         }
-        const before: string | undefined = asset.fields[field]
-        const current: string = before === undefined ? '' : before
+        const before: string | null = asset.fields[field]
+        const current: string = before == null ? '' : before
         if (draft !== current) {
           edits.push({ field, before: current, after: draft } as PendingEdit)
         }
@@ -226,7 +276,8 @@ export default {
         edits,
         this.importRow,
         state.settings.collectorId,
-        new Date().toISOString()
+        new Date().toISOString(),
+        state.columns
       )
       if (result.changes.length === 0) {
         return false
@@ -251,6 +302,16 @@ export default {
         })
         return false
       }
+    },
+    /**
+     * 离开页面时兜底落盘：只有真存在未提交草稿才写一次，没改过就不必再写文件。
+     * 不弹「已保存」，也不因为失败打断导航——用户已经在往外走了。
+     */
+    saveSilently(): void {
+      if (!this.commitDrafts()) {
+        return
+      }
+      this.persist('自动保存失败')
     },
     async saveAll(): Promise<boolean> {
       if (this.busy) {
@@ -286,7 +347,7 @@ export default {
       }
       this.busy = true
       try {
-        const assetCode: string = asset.fields['资产编号'] === undefined ? '' : asset.fields['资产编号']
+        const assetCode: string = textOrEmpty(asset.fields['资产编号'])
         const photos = await captureAndSave(
           state.settings.photoQuality,
           source,
@@ -362,9 +423,11 @@ export default {
       uni.previewImage({
         urls,
         current,
-        fail: (fail: { errMsg?: string }) => {
+        // 回调形参不写注解：UTS 会按 uni 的 d.ts 推断成 IPreviewImageError，
+        // 自定义的 UniFail 在 Kotlin 侧是另一个类，会类型不匹配。
+        fail: (fail) => {
           uni.showToast({
-            title: '预览失败：' + (fail.errMsg === undefined ? '未知原因' : fail.errMsg),
+            title: '预览失败：' + (fail.errMsg == null || fail.errMsg.length === 0 ? '未知原因' : fail.errMsg),
             icon: 'none'
           })
         }
@@ -379,7 +442,7 @@ export default {
         content: '删掉后这张不会进导出包，可以立刻重新拍。',
         confirmText: '删除',
         cancelText: '不删',
-        success: (res: { confirm: boolean }) => {
+        success: (res) => {
           if (!res.confirm) {
             return
           }

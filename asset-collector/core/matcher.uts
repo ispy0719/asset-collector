@@ -1,4 +1,5 @@
 import type { ImportedAsset } from './importer.uts'
+import { charCode } from './chars.uts'
 
 export const MAX_CODE_LENGTH: number = 64
 
@@ -19,7 +20,7 @@ export function extractAssetCode(raw: string): string {
     return ''
   }
   for (let i: number = 0; i < code.length; i++) {
-    const c: number = code.charCodeAt(i)
+    const c: number = charCode(code, i)
     const illegal: boolean =
       c < 32 ||
       c === 127 ||

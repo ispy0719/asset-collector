@@ -1,0 +1,56 @@
+/**
+ * uni API 回调参数类型（纯类型文件，不产生运行时代码）。
+ *
+ * UTS 不允许在参数 / 变量位置直接声明对象字面量类型（UTS110111101），
+ * 例如 `(res: { confirm: boolean })` 在 HBuilderX 的 Android 编译期会直接报错。
+ * 统一在这里定义命名类型，页面侧用 `import type` 引用。
+ * 放在 platform/ 下是因为这些都是平台 API 的回调形状，core/ 不感知它们。
+ */
+
+/** AssetField 的 edit / commit 事件载荷。 */
+export type FieldEdit = {
+  field: string
+  value: string
+}
+
+/** uni API fail 回调。errCode 用于识别「用户取消分享」等特定错误码。 */
+export type UniFail = {
+  errMsg?: string
+  errCode?: number
+}
+
+/** showModal 成功回调。 */
+export type ConfirmResult = {
+  confirm: boolean
+}
+
+/** chooseFile 返回的临时文件条目：Android 只有 tempFiles，没有 tempFilePaths。 */
+export type TempFileInfo = {
+  path: string
+}
+
+/** chooseFile 成功回调。 */
+export type ChooseFileResult = {
+  tempFilePaths?: string[]
+  tempFiles?: TempFileInfo[]
+}
+
+/** scanCode 成功回调。 */
+export type ScanResult = {
+  result: string
+}
+
+/** switch 的 change 事件 detail。 */
+export type SwitchDetail = {
+  value: boolean
+}
+
+/** switch 的 change 事件。 */
+export type SwitchEvent = {
+  detail: SwitchDetail
+}
+
+/** showActionSheet 成功回调：tapIndex 是用户点中的按钮序号（从 0 开始）。 */
+export type ActionSheetResult = {
+  tapIndex: number
+}

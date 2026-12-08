@@ -1,7 +1,9 @@
 import type { ImportSummary } from './importer.uts'
-import { REQUIRED_COLUMNS } from './importer.uts'
+import { CANONICAL_COLUMNS } from './importer.uts'
 import type { AppState, CollectionRecord, FieldChange, PhotoRef } from './store.uts'
 import type { ImportedAsset } from './importer.uts'
+import { charCode } from './chars.uts'
+import { textOrEmpty } from './text.uts'
 
 const BOM: string = '\uFEFF'
 const EOL: string = '\r\n'
@@ -17,7 +19,7 @@ export type OutsideAsset = {
 function escapeCell(value: string): string {
   let needsQuote: boolean = false
   for (let i: number = 0; i < value.length; i++) {
-    const c: number = value.charCodeAt(i)
+    const c: number = charCode(value, i)
     if (c === 44 || c === 34 || c === 13 || c === 10) {
       needsQuote = true
       break
@@ -59,8 +61,9 @@ function joinLines(lines: string[]): string {
 }
 
 function fieldOf(asset: ImportedAsset, name: string): string {
-  const value: string | undefined = asset.fields[name]
-  return value === undefined ? '' : value
+  // 同 core/text.uts 的说明：Record 下标在 Kotlin 侧是 String?，统一走 textOrEmpty。
+  const value: string | null = asset.fields[name]
+  return textOrEmpty(value)
 }
 
 function findAsset(state: AppState, importRow: number): ImportedAsset | null {
@@ -96,9 +99,14 @@ function photoNames(record: CollectionRecord | null): string {
 }
 
 export function buildUpdatedCsv(state: AppState): string {
+  // 列顺序跟随真实表头：源表没有「二维码」时绝不凭空补列，否则回写原表会错列。
+  // 兼容老版本 state.json / 外部构造的 AppState：没有 columns 时回退到 22 列标准表头。
+  const columns: string[] = state.columns == null || state.columns.length === 0
+    ? CANONICAL_COLUMNS
+    : state.columns
   const header: string[] = ['导入行号']
-  for (let i: number = 0; i < REQUIRED_COLUMNS.length; i++) {
-    header.push(REQUIRED_COLUMNS[i])
+  for (let i: number = 0; i < columns.length; i++) {
+    header.push(columns[i])
   }
   header.push('照片文件名')
   header.push('采集状态')
@@ -111,8 +119,8 @@ export function buildUpdatedCsv(state: AppState): string {
     const asset: ImportedAsset = state.assets[i]
     const record: CollectionRecord | null = findRecord(state, asset.importRow)
     const cells: string[] = [asset.importRow.toString()]
-    for (let c: number = 0; c < REQUIRED_COLUMNS.length; c++) {
-      cells.push(fieldOf(asset, REQUIRED_COLUMNS[c]))
+    for (let c: number = 0; c < columns.length; c++) {
+      cells.push(fieldOf(asset, columns[c]))
     }
     cells.push(photoNames(record))
     cells.push(record === null ? '未采集' : record.status)

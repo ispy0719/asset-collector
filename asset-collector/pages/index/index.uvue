@@ -23,9 +23,18 @@
     </view>
 
     <view class="card">
-      <button class="export" @click="exportNow">导出到微信</button>
-      <text class="hint">导出会生成一个 ZIP，并打开系统分享面板。在面板里选择微信，发给「文件传输助手」，再在电脑上解压合并。</text>
+      <button class="export" @click="exportNow">导出并发送</button>
+      <text class="hint">导出会生成 ZIP，保存在手机的应用私有目录里。部分手机（尤其鸿蒙）的系统分享面板不显示微信——微信没有注册接收 ZIP，这一步换参数也解决不了，所以导出后让你选发送方式：①「系统分享文件」——安卓上微信通常直接可选；②「只发文字说明」——文字面板里一定有微信，但**消息里不含 ZIP 文件**；③「用其他应用打开 ZIP」——交给 WPS / 文件管理器，能打开就自行另存，打不开会自动转系统分享；④「复制路径」——配合文件管理器按路径定位。最稳的是用数据线把手机里的 ZIP 拷到电脑。ZIP 已经存在手机上，任何一步没成功都可以重来。</text>
       <text v-if="exportMessage.length > 0" class="meta">{{ exportMessage }}</text>
+
+      <view v-if="exportPaths.length > 0" class="paths">
+        <view v-for="p in exportPaths" :key="p" class="path-row">
+          <text class="path-name">{{ fileName(p) }}</text>
+          <text class="path-value">{{ p }}</text>
+          <button class="ghost small" @click="copyOnePath(p)">复制路径</button>
+        </view>
+        <button class="secondary" @click="chooseSendChannel">重新选择发送方式</button>
+      </view>
     </view>
   </view>
 </template>
@@ -34,13 +43,28 @@
 import { buildHomeSummary } from '../../core/view-models.uts'
 import type { HomeSummary } from '../../core/view-models.uts'
 import { getOutsidePhotos, getState } from '../../core/session.uts'
-import { buildExportPackages } from '../../core/export-package.uts'
+import { DEFAULT_MAX_RECORDS, buildExportPackages } from '../../core/export-package.uts'
 import type { PhotoFile } from '../../core/export-package.uts'
-import { exportAndShare, isShareCancelled } from '../../core/platform.uts'
+import { exportPackages, isShareCancelled } from '../../core/platform.uts'
 import { createFileGateway, createShareGateway, sandboxRoot } from '../../platform/uni-adapters.uts'
 import { readPhotoBytes } from '../../platform/photo-store.uts'
 import { loadState, nowStamp, saveState, todayText } from '../../platform/persist.uts'
 import SummaryBar from '../../components/SummaryBar.uvue'
+
+/**
+ * 发送方式选项，顺序与 chooseSendChannel 的分支一一对应。
+ *
+ * 标签必须说清「文件到底有没有发出去」：文字通道只发文字，复制路径只给路径，
+ * 只有第 1 条是真的把 ZIP 递给系统。之前写「另存为到手机」被实测打回——
+ * 那一步用的是系统文档查看器，不是真的另存文件。
+ */
+const SEND_ITEMS: string[] = [
+  '系统分享文件（微信可能不在列表里）',
+  '只发文字说明（不含文件）',
+  '用其他应用打开 ZIP（打不开会转系统分享）',
+  '复制 ZIP 文件路径',
+  '仅保存，稍后再发'
+]
 
 export default {
   components: { SummaryBar },
@@ -54,7 +78,8 @@ export default {
       photoCount: 0,
       todayCollected: 0,
       missingPhotos: 0,
-      exportMessage: ''
+      exportMessage: '',
+      exportPaths: [] as string[]
     }
   },
   onLoad() {
@@ -62,6 +87,7 @@ export default {
   },
   onShow() {
     this.refresh()
+    this.refreshExportPaths()
   },
   methods: {
     async boot() {
@@ -81,6 +107,35 @@ export default {
       this.duplicateGroups = summary.duplicateGroups
       this.photoCount = summary.photoCount
       this.todayCollected = summary.todayCollected
+    },
+    /**
+     * 从别的页面返回 / 切回前台时，过滤掉已被系统清理的 ZIP 路径。
+     * 否则「重新选择发送方式」会对着一个已经不存在的文件反复失败。
+     */
+    async refreshExportPaths(): Promise<void> {
+      if (this.exportPaths.length === 0) {
+        return
+      }
+      const files = createFileGateway()
+      const alive: string[] = []
+      for (let i: number = 0; i < this.exportPaths.length; i++) {
+        const p: string = this.exportPaths[i]
+        let ok: boolean = false
+        try {
+          ok = await files.exists(p)
+        } catch (error) {
+          ok = false
+        }
+        if (ok) {
+          alive.push(p)
+        }
+      }
+      if (alive.length !== this.exportPaths.length) {
+        this.exportPaths = alive
+        if (alive.length === 0) {
+          this.exportMessage = '上次生成的 ZIP 已被系统清理，请重新点「导出并发送」'
+        }
+      }
     },
     go(url: string) {
       uni.navigateTo({ url })
@@ -110,7 +165,144 @@ export default {
       }
       return photos
     },
-    async exportNow() {
+    fileName(path: string): string {
+      const slash: number = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+      return slash >= 0 ? path.substring(slash + 1) : path
+    },
+    /**
+     * 文本分享的内容：微信一定在文本分享面板里。
+     *
+     * 不要把 USER_DATA_PATH 的完整绝对路径写进去：那是本机应用私有目录，
+     * 接收方（电脑 / 别人的手机）打不开，写出去只是噪声。这里只带文件名，
+     * 外加一句「文件本身没发出去」，避免用户以为 ZIP 已经发出去了。
+     */
+    shareTextFor(path: string): string {
+      return (
+        '资产采集离线包已生成：' + this.fileName(path) + '\n' +
+        '注意：这条消息只有文字，ZIP 文件本身没有发出去。' +
+        '要传文件，请在电脑上用数据线拷出手机里的 ZIP；' +
+        '或在手机上点「用其他应用打开」把 ZIP 另存到手机存储后，' +
+        '在微信「+ → 文件」里选取。'
+      )
+    },
+    async copyOnePath(path: string): Promise<void> {
+      try {
+        await createShareGateway().copyPath(path)
+        uni.showToast({ title: '路径已复制', icon: 'success' })
+      } catch (error) {
+        uni.showToast({ title: '复制失败，可长按上方路径手动复制', icon: 'none' })
+      }
+    },
+    /**
+     * 让用户选发送方式，而不是写死「系统分享文件」。
+     * 鸿蒙上微信不接收 zip 的系统分享，必须给多条不依赖该假设的通道。
+     */
+    async chooseSendChannel(): Promise<void> {
+      if (this.exportPaths.length === 0) {
+        uni.showToast({ title: '请先点「导出并发送」', icon: 'none' })
+        return
+      }
+      let index: number = -1
+      try {
+        index = await new Promise<number>((resolve, reject) => {
+          // 回调形参不写类型注解，交给 UTS 按 uni 的 d.ts 推断成
+          // ShowActionSheetSuccess / ShowActionSheetFail。自己定义形状相同的
+          // 命名类型（ActionSheetResult / UniFail）在 Kotlin 侧是另外的类，
+          // 会报 Function1<ActionSheetResult, Unit> 与 ShowActionSheetSuccess 不匹配。
+          uni.showActionSheet({
+            itemList: SEND_ITEMS,
+            success: (res) => resolve(res.tapIndex),
+            // errMsg 在 ArkTS 上缺键可能是 null，直接取 .length 会崩，先判空。
+            fail: (fail) => reject(new Error(
+              fail.errMsg == null || fail.errMsg.length === 0 ? '已取消选择' : fail.errMsg
+            ))
+          })
+        })
+      } catch (error) {
+        uni.showToast({ title: '已取消，可点「重新选择发送方式」重试', icon: 'none' })
+        return
+      }
+      if (index < 0 || index >= SEND_ITEMS.length) {
+        return
+      }
+      if (index === 4) {
+        uni.showToast({ title: 'ZIP 已保存，稍后可在下方复制路径', icon: 'none' })
+        return
+      }
+      if (index !== 3 && this.exportPaths.length > 1) {
+        // 系统分享 / 打开文档一次只能处理一个文件，面板会连着弹 N 次，
+        // 提前说一声，不然用户以为卡住了。
+        uni.showToast({
+          title: '共 ' + this.exportPaths.length.toString() + ' 个包，面板会依次弹出',
+          icon: 'none'
+        })
+      }
+
+      const share = createShareGateway()
+      let ok: number = 0
+      let cancelled: number = 0
+      let lastError: string = ''
+
+      // 「复制路径」只写一次剪贴板：多包时逐包复制会互相覆盖，最后只剩一个路径，
+      // 用户按它去文件管理器只能找到一个包。这里把所有路径用换行拼起来一次复制。
+      if (index === 3) {
+        let all: string = ''
+        for (let i: number = 0; i < this.exportPaths.length; i++) {
+          if (i > 0) {
+            all += '\n'
+          }
+          all += this.exportPaths[i]
+        }
+        try {
+          await share.copyPath(all)
+          uni.showToast({
+            title: '已复制 ' + this.exportPaths.length.toString() + ' 个路径',
+            icon: 'success'
+          })
+        } catch (error) {
+          this.exportMessage = '复制路径失败（' + error.toString() + '）。可长按上方路径手动复制。'
+        }
+        return
+      }
+
+      for (let i: number = 0; i < this.exportPaths.length; i++) {
+        const path: string = this.exportPaths[i]
+        try {
+          if (index === 0) {
+            await share.shareFile(path, '资产采集离线包')
+          } else if (index === 1) {
+            await share.shareText(this.shareTextFor(path), '资产采集离线包')
+          } else {
+            await share.openWithSystem(path)
+          }
+          ok += 1
+        } catch (error) {
+          if (isShareCancelled(error)) {
+            // 用户自己关掉了面板，不是失败。既不算成功也不算失败，
+            // 直接给一句中性提示收工，别再劝他「换一种方式再试」。
+            cancelled += 1
+          } else {
+            lastError = error.toString()
+          }
+        }
+      }
+
+      if (cancelled > 0 && ok === 0 && lastError.length === 0) {
+        uni.showToast({ title: '已取消发送，ZIP 仍保存在手机里', icon: 'none' })
+        return
+      }
+      if (ok === this.exportPaths.length) {
+        uni.showToast({ title: '已发起发送', icon: 'success' })
+      } else if (ok > 0) {
+        uni.showToast({ title: '部分包未发送，ZIP 仍在手机里', icon: 'none' })
+      } else {
+        // 系统打不开 ZIP 是常见情况，直接告诉用户换一条通道，不要弹「导出失败」
+        this.exportMessage =
+          '发送未成功（' + lastError + '）。ZIP 已保存在手机上，请点「重新选择发送方式」换用「只发文字说明」或「复制路径」。'
+        uni.showToast({ title: '换一种方式再试', icon: 'none' })
+      }
+    },
+    async exportNow(): Promise<void> {
       const state = getState()
       if (state.settings.collectorId.length === 0) {
         uni.showToast({ title: '请先在设置里填写人员代号', icon: 'none' })
@@ -125,12 +317,12 @@ export default {
       try {
         await saveState(state)
         const photos: PhotoFile[] = await this.collectPhotoFiles()
-        const pkgs = buildExportPackages(state, photos, nowStamp())
+        const pkgs = buildExportPackages(state, photos, nowStamp(), DEFAULT_MAX_RECORDS)
         const files = createFileGateway()
-        const share = createShareGateway()
-        const paths: string[] = await exportAndShare(pkgs, files, share, sandboxRoot())
+        const paths: string[] = await exportPackages(pkgs, files, sandboxRoot())
         uni.hideLoading()
-        this.exportMessage = '已生成 ' + paths.length.toString() + ' 个 ZIP，请在分享面板里选择微信'
+        this.exportPaths = paths
+        this.exportMessage = '已生成 ' + paths.length.toString() + ' 个 ZIP，保存在手机里，请选择发送方式'
         if (this.missingPhotos > 0) {
           this.exportMessage =
             this.exportMessage + '；另有 ' + this.missingPhotos.toString() + ' 张照片文件已不在本机，未打包'
@@ -139,15 +331,11 @@ export default {
           title: this.missingPhotos > 0 ? '已生成 ZIP，有照片缺失' : '已生成 ZIP',
           icon: this.missingPhotos > 0 ? 'none' : 'success'
         })
+        await this.chooseSendChannel()
       } catch (error) {
         uni.hideLoading()
-        if (isShareCancelled(error)) {
-          this.exportMessage = 'ZIP 已保存在手机上，可以重新点「导出到微信」再次分享'
-          uni.showToast({ title: '分享未完成，ZIP 已保存', icon: 'none' })
-        } else {
-          this.exportMessage = '导出失败：' + error.toString()
-          uni.showToast({ title: '导出失败', icon: 'none' })
-        }
+        this.exportMessage = '导出失败：' + error.toString()
+        uni.showToast({ title: '导出失败', icon: 'none' })
       }
     }
   }
@@ -188,6 +376,25 @@ export default {
   color: #8a9099;
   line-height: 18px;
 }
+.paths {
+  margin-top: 12px;
+}
+.path-row {
+  padding: 10px 0;
+  border-bottom-width: 1px;
+  border-bottom-style: solid;
+  border-bottom-color: #f0f1f3;
+}
+.path-name {
+  font-size: 13px;
+  font-weight: bold;
+  color: #1a1a1a;
+}
+.path-value {
+  margin-top: 4px;
+  font-size: 11px;
+  color: #8a9099;
+}
 .primary {
   margin-top: 10px;
   background-color: #1a6dff;
@@ -201,6 +408,20 @@ export default {
   color: #1a1a1a;
   border-radius: 8px;
   font-size: 15px;
+}
+.ghost {
+  margin-top: 8px;
+  background-color: #ffffff;
+  color: #1a6dff;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #1a6dff;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.small {
+  padding: 4px 10px;
+  font-size: 12px;
 }
 .export {
   background-color: #1f9d55;

@@ -40,7 +40,7 @@ import { buildImport } from '../../core/importer.uts'
 import type { ImportAnomaly, ImportSummary } from '../../core/importer.uts'
 import { createEmptyState } from '../../core/store.uts'
 import { clearOutsidePhotos, getState, setState } from '../../core/session.uts'
-import { createFileGateway } from '../../platform/uni-adapters.uts'
+import { createFileGateway, sandboxRoot } from '../../platform/uni-adapters.uts'
 import { archiveState, nowStamp, saveState } from '../../platform/persist.uts'
 import { isSupportedFile, parseSheetFile } from '../../core/sheet-import.uts'
 import type { SheetParseResult } from '../../core/sheet-import.uts'
@@ -61,23 +61,6 @@ const preview = computed((): ImportAnomaly[] => {
 })
 
 /**
- * 取选中的文件路径。
- * 文档写明：Android 平台不返回 tempFilePaths，只能读 tempFiles[].path；
- * Harmony 与 iOS 两者都有。所以两边都试，谁有值用谁。
- */
-function pickedPath(res: { tempFilePaths?: string[]; tempFiles?: { path: string }[] }): string {
-  const paths: string[] | undefined = res.tempFilePaths
-  if (paths !== undefined && paths.length > 0 && paths[0].length > 0) {
-    return paths[0]
-  }
-  const files: { path: string }[] | undefined = res.tempFiles
-  if (files !== undefined && files.length > 0 && files[0].path.length > 0) {
-    return files[0].path
-  }
-  return ''
-}
-
-/**
  * 扩展名过滤在 App 端只有鸿蒙生效，安卓/iOS 选到别的文件要自己拦。
  * 鸿蒙给的临时路径经常没有后缀（形如 1796739882846-0-ledger），
  * 这种情况不能拦，交给 isSupportedFile 按文件内容判断。
@@ -94,30 +77,8 @@ function isSheetPath(path: string): boolean {
     extension.length === 0
 }
 
-function pickFile() {
-  uni.chooseFile({
-    count: 1,
-    type: 'all',
-    extension: ['.csv', '.xls', '.xlsx', '.txt'],
-    success: (res: { tempFilePaths?: string[]; tempFiles?: { path: string }[] }) => {
-      const path: string = pickedPath(res)
-      if (path.length === 0) {
-        errorText.value = '没有拿到文件路径，请用系统文件管理器确认文件已下载到手机'
-        return
-      }
-      if (!isSheetPath(path)) {
-        errorText.value =
-          '请选择 .csv / .xls / .xlsx 文件（当前选的是：' + path.substring(path.lastIndexOf('/') + 1) + '）'
-        return
-      }
-      readFile(path)
-    },
-    fail: () => {
-      errorText.value = '没有选择文件'
-    }
-  })
-}
-
+// readFile 必须定义在 pickFile 之前：<script setup> 编译成 Kotlin 的局部函数，
+// 后面的局部函数对前面不可见，回调里引用会报 Unresolved reference 'readFile'。
 async function readFile(path: string): Promise<void> {
   busy.value = true
   // 真机上报错只有一句 TypeError，看不出卡在哪一步，所以每步都留个标记
@@ -125,7 +86,23 @@ async function readFile(path: string): Promise<void> {
   try {
     const files = createFileGateway()
     step = '读取文件'
-    const bytes: Uint8Array = await files.read(path)
+    // 选择文件返回的可能是别的应用的私有临时路径或 content:// URI，直接读会失败。
+    // 先原样读一次，失败就把文件复制进自己的沙箱再读——这条是「原始 xlsx 直接
+    // 上传」的主路径，失败必须自愈而不是只弹一句错误。
+    let bytes: Uint8Array
+    try {
+      bytes = await files.read(path)
+    } catch (readError) {
+      step = '复制文件到临时目录'
+      const sandbox: string = sandboxRoot()
+      const stamp: string = new Date().getTime().toString()
+      const dot: number = path.lastIndexOf('.')
+      const suffix: string = dot >= 0 ? path.substring(dot) : ''
+      const target: string = sandbox + '/import_' + stamp + suffix
+      await files.copy(path, target)
+      step = '读取文件（复制后）'
+      bytes = await files.read(target)
+    }
     step = '检查格式（' + bytes.length.toString() + ' 字节）'
     if (!isSupportedFile(bytes, path)) {
       summary.value = null
@@ -156,12 +133,47 @@ async function readFile(path: string): Promise<void> {
   }
 }
 
+function pickFile() {
+  uni.chooseFile({
+    count: 1,
+    type: 'all',
+    extension: ['.csv', '.xls', '.xlsx', '.txt'],
+    // 回调形参不写注解：让 UTS 按 uni 的 d.ts 推断。取路径的逻辑必须内联，
+    // 因为推断出来的类型是 uni 自己的 ChooseFileSuccess，把实参传给一个声明成
+    // 自定义 ChooseFileResult 的辅助函数，在 Kotlin 侧仍然是类型不匹配。
+    success: (res) => {
+      // Android 平台不返回 tempFilePaths，只能读 tempFiles[].path；
+      // Harmony 与 iOS 两者都有。ArkTS 下缺键可能给 null 而不是 undefined，
+      // 两个都要判空——这正是「上传原始 xlsx」的主路径。
+      let path: string = ''
+      if (res.tempFilePaths != null && res.tempFilePaths.length > 0) {
+        path = res.tempFilePaths[0]
+      } else if (res.tempFiles != null && res.tempFiles.length > 0) {
+        path = res.tempFiles[0].path
+      }
+      if (path.length === 0) {
+        errorText.value = '没有拿到文件路径，请用系统文件管理器确认文件已下载到手机'
+        return
+      }
+      if (!isSheetPath(path)) {
+        errorText.value =
+          '请选择 .csv / .xls / .xlsx 文件（当前选的是：' + path.substring(path.lastIndexOf('/') + 1) + '）'
+        return
+      }
+      readFile(path)
+    },
+    fail: () => {
+      errorText.value = '没有选择文件'
+    }
+  })
+}
+
 function confirmDialog(content: string): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     uni.showModal({
       title: '确认',
       content,
-      success: (res: { confirm: boolean }) => resolve(res.confirm),
+      success: (res) => resolve(res.confirm),
       fail: () => resolve(false)
     })
   })
@@ -185,6 +197,8 @@ async function confirmImport(): Promise<void> {
     const fresh = createEmptyState()
     fresh.settings = current.settings
     fresh.assets = built.assets
+    // 列模型跟随本次导入的真实表头：详情页渲染与「资产清单_更新.csv」都用它
+    fresh.columns = built.columns
     setState(fresh)
     clearOutsidePhotos()
     await saveState(fresh)

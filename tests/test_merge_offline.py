@@ -50,9 +50,12 @@ def read_rows(path):
         return [dict(row) for row in csv.DictReader(handle)]
 
 
-def build_package(root, collector, rows, photos=(), outside=None, mtime=None):
-    """在 root/export_{collector}_{stamp} 下造一个采集包。"""
-    folder = root / "export_{}_20261208_1200".format(collector)
+def build_package(root, collector, rows, photos=(), outside=None, mtime=None, stamp="20261208_1200"):
+    """在 root/export_{collector}_{stamp} 下造一个采集包。
+
+    stamp 用来区分同一次导出的不同分片（_p01/_p02），不传就沿用旧名字。
+    """
+    folder = root / "export_{}_{}".format(collector, stamp)
     write_csv(folder / "资产清单_更新.csv", UPDATED_HEADERS, rows)
     photo_dir = folder / "photos"
     photo_dir.mkdir(parents=True, exist_ok=True)
@@ -176,6 +179,38 @@ class MergeTestCase(unittest.TestCase):
         self.run_merge([old, new])
         final = {row["导入行号"]: row for row in read_rows(self.out / "资产清单_最终.csv")}
         self.assertEqual(final["2"]["存放地点"], "新位置")
+
+    def test_split_packages_of_one_export_are_all_merged(self):
+        """同一次导出被拆成多个分片包（_p01/_p02），分片行号互补，必须全部参与合并。
+
+        回归点：旧实现只按人员代号去重，会把除最新分片之外的数据整片丢掉。
+        """
+        first = build_package(
+            self.root, "A", [self.package_row("A", 2, 存放地点="三楼东")], stamp="20261208_1200_p01"
+        )
+        second = build_package(
+            self.root, "A", [self.package_row("A", 3, 存放地点="二楼南")], stamp="20261208_1200_p02"
+        )
+        self.run_merge([first, second])
+        final = {row["导入行号"]: row for row in read_rows(self.out / "资产清单_最终.csv")}
+        self.assertEqual(final["2"]["存放地点"], "三楼东")
+        self.assertEqual(final["3"]["存放地点"], "二楼南")
+        self.assertEqual(final["2"]["采集状态"], "已采集")
+        self.assertEqual(final["3"]["采集状态"], "已采集")
+
+    def test_row_number_mismatch_is_reported_instead_of_merged(self):
+        """行号能对上但财政编号对不上时不合并，写「行号错位清单.csv」并留原值。"""
+        wrong = self.package_row("A", 2, 存放地点="三楼东")
+        wrong["财政编号"] = "9999999999"
+        package = build_package(self.root, "A", [wrong])
+        self.run_merge([package])
+        final = {row["导入行号"]: row for row in read_rows(self.out / "资产清单_最终.csv")}
+        self.assertEqual(final["2"]["存放地点"], "三楼")
+        wrong_rows = read_rows(self.out / "行号错位清单.csv")
+        self.assertEqual(len(wrong_rows), 1)
+        self.assertEqual(wrong_rows[0]["基准财政编号"], "3101010001")
+        self.assertEqual(wrong_rows[0]["采集包财政编号"], "9999999999")
+        self.assertEqual(final["2"]["采集状态"], "未采集")
 
     def test_photos_from_both_collectors_are_kept(self):
         a = build_package(self.root, "A", [self.package_row("A", 2)], photos=[("3101010001_01.jpg", b"aaa")])

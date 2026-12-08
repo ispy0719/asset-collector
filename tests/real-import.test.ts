@@ -15,20 +15,19 @@ const available = existsSync(REAL)
 describe.skipIf(!available)('真实导入文件', () => {
   const table = available ? parseCsv(readFileSync(REAL, 'utf8')) : { headers: [], rows: [] }
 
-  it('表头就是 App 要求的 23 列，顺序一致', () => {
-    expect(table.headers.length).toBe(23)
+  it('表头跟随源文件真实列：二维码可有可无，财政编号必须在', () => {
+    expect(table.headers.length).toBeGreaterThanOrEqual(22)
     expect(table.headers[0]).toBe('归属')
-    expect(table.headers[4]).toBe('财政编号')
-    expect(table.headers[5]).toBe('二维码')
-    expect(table.headers[22]).toBe('待报')
+    expect(table.headers).toContain('财政编号')
+    expect(table.headers[table.headers.length - 1]).toBe('待报')
   })
 
   it('1616 行全部导入，没有因为引号或换行错行', () => {
     const summary = buildImport(table)
     expect(summary.totalRows).toBe(1616)
     expect(summary.assets.length).toBe(1616)
-    // 每一行的列数都必须补齐到 23，缺列会让回写原表整体错位
-    const broken = summary.assets.filter(asset => Object.keys(asset.fields).length !== 23)
+    // 每一行的列数都必须等于真实表头列数，缺列会让回写原表整体错位
+    const broken = summary.assets.filter(asset => Object.keys(asset.fields).length !== summary.columns.length)
     expect(broken).toEqual([])
   })
 
@@ -45,5 +44,15 @@ describe.skipIf(!available)('真实导入文件', () => {
     const summary = buildImport(table)
     expect(summary.assets[0].importRow).toBe(2)
     expect(summary.assets[summary.assets.length - 1].importRow).toBe(1617)
+  })
+
+  it('导入列模型与源文件表头一致，不会凭空补出二维码列', () => {
+    const summary = buildImport(table)
+    const expected = table.headers.filter((h, i, all) => h.length > 0 && all.indexOf(h) === i)
+    expect(summary.columns).toEqual(expected)
+    expect(summary.columns).toContain('财政编号')
+    if (table.headers.indexOf('二维码') < 0) {
+      expect(summary.columns).not.toContain('二维码')
+    }
   })
 })

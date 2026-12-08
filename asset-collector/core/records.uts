@@ -1,0 +1,11 @@
+/**
+ * 空 Record 工厂。
+ *
+ * 为什么不直接写 `const x: Record<string, string> = {}`：UTS 编译到 Kotlin 时
+ * 会生成 `val x = Record()`——泛型参数丢了，Kotlin 报 "Cannot infer type for this
+ * parameter"。放进有返回类型的函数里，Kotlin 能从期望类型反推，`Record()` 就能
+ * 正确实例化。ArkTS 侧不受影响，仍是普通对象。
+ */
+export function emptyRecord(): Record<string, string> {
+  return {} as Record<string, string>
+}

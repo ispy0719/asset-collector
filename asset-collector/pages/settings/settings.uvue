@@ -43,6 +43,7 @@ import { getState, setState } from '../../core/session.uts'
 import { collectorIdError, setCollectorId } from '../../core/store.uts'
 import type { AppState, PhotoQuality } from '../../core/store.uts'
 import { loadState, saveState } from '../../platform/persist.uts'
+import type { SwitchEvent } from '../../platform/uni-callbacks.uts'
 
 export default {
   data() {
@@ -97,13 +98,14 @@ export default {
           photoQuality: value,
           continuousScan: state.settings.continuousScan
         },
-        archivedAt: state.archivedAt
+        archivedAt: state.archivedAt,
+        columns: state.columns
       }
       this.quality = value
       setState(next)
       await saveState(next)
     },
-    async onToggleContinuous(event: { detail: { value: boolean } }) {
+    async onToggleContinuous(event: SwitchEvent) {
       const value: boolean = event.detail.value
       const state: AppState = getState()
       const next: AppState = {
@@ -116,7 +118,8 @@ export default {
           photoQuality: state.settings.photoQuality,
           continuousScan: value
         },
-        archivedAt: state.archivedAt
+        archivedAt: state.archivedAt,
+        columns: state.columns
       }
       this.continuousScan = value
       setState(next)

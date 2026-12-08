@@ -3,18 +3,19 @@ import {
   commitEdits,
   EDITABLE_FIELDS,
   isConflict,
+  OPTIONAL_READ_ONLY_FIELDS,
   READ_ONLY_FIELDS
 } from '../asset-collector/core/fields.uts'
+import { CANONICAL_COLUMNS } from '../asset-collector/core/importer.uts'
 
 describe('field lists', () => {
-  it('declares the 14 read-only fields', () => {
+  it('declares the 13 read-only fields (二维码 is optional now)', () => {
     expect(READ_ONLY_FIELDS).toEqual([
       '归属',
       '资产分类代码',
       '资产编号',
       '卡片编号',
       '财政编号',
-      '二维码',
       '价值类型',
       '原值（单价）',
       '估值（单价）',
@@ -43,7 +44,12 @@ describe('field lists', () => {
   it('keeps the two lists disjoint and complete', () => {
     const overlap = READ_ONLY_FIELDS.filter(f => EDITABLE_FIELDS.includes(f))
     expect(overlap).toEqual([])
-    expect(READ_ONLY_FIELDS.length + EDITABLE_FIELDS.length).toBe(23)
+    expect(READ_ONLY_FIELDS.length + EDITABLE_FIELDS.length).toBe(22)
+  })
+
+  it('treats 二维码 as an optional legacy column', () => {
+    expect(OPTIONAL_READ_ONLY_FIELDS).toEqual(['二维码'])
+    expect(READ_ONLY_FIELDS).not.toContain('二维码')
   })
 })
 
@@ -106,6 +112,24 @@ describe('commitEdits', () => {
   it('keeps a field absent from the edit list unchanged', () => {
     const result = commitEdits(base, [{ field: '存放地点', before: '三楼机房', after: '四楼机房' }], 2, 'A', 'now')
     expect(result.fields['使用部门']).toBe('信息科')
+  })
+
+  it('keeps custom source columns when given the real header', () => {
+    const fields = { 财政编号: '3101010001', 存放地点: '三楼机房', 自定义列: '原值' }
+    const result = commitEdits(
+      fields,
+      [{ field: '存放地点', before: '三楼机房', after: '四楼机房' }],
+      2, 'A', 'now',
+      ['财政编号', '存放地点', '自定义列']
+    )
+    expect(result.fields['自定义列']).toBe('原值')
+    expect(result.fields['存放地点']).toBe('四楼机房')
+  })
+
+  it('rejects editing a column absent from the real header', () => {
+    expect(() =>
+      commitEdits(base, [{ field: '二维码', before: '', after: 'x' }], 2, 'A', 'now', CANONICAL_COLUMNS)
+    ).toThrowError(/二维码/)
   })
 })
 

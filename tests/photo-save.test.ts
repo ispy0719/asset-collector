@@ -36,6 +36,13 @@ function fakeDisk(initial?: string[]): FileGateway & {
     },
     async mkdir(_path: string): Promise<void> {
       disk.mkdirCalls += 1
+    },
+    async copy(from: string, to: string): Promise<void> {
+      const data = blobs.get(from)
+      if (data === undefined) {
+        throw new Error('copy:fail 源文件不存在')
+      }
+      blobs.set(to, data)
     }
   }
   for (const name of initial ?? []) {

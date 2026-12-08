@@ -18,6 +18,7 @@
     - 不同人改了不同字段直接合并；同一字段最终值不一致写入冲突清单，不自动覆盖；
     - 同一人员代号多次导出，以最新包为准；不同人员代号累加；
     - 采集完成以「至少一张照片」为准，没照片的行进入漏采清单。
+    - 基准清单列顺序按真实表头读取，兼容 22 列无「二维码」的原始台账。
 """
 
 from __future__ import annotations
@@ -54,15 +55,15 @@ EDITABLE_FIELDS = [
     "待报",
 ]
 
-# A–W 共 23 列，顺序与源 Excel 一致。
-# 第 6 列「二维码」在源表中全空，但必须保留，否则回写时会整体错列。
-SOURCE_FIELDS = [
+# 基准清单的列顺序不再写死：用户原始台账是 22 列、没有「二维码」列，
+# 旧版模板才是 23 列。合并时一律以 --baseline 的真实表头为准，
+# 只有基准 CSV 完全没有表头时才退回这份标准列顺序。
+LEGACY_SOURCE_FIELDS = [
     "归属",
     "资产分类代码",
     "资产编号",
     "卡片编号",
     "财政编号",
-    "二维码",
     "资产名称",
     "资产分类",
     "价值类型",
@@ -102,18 +103,25 @@ def write_csv(path: Path, headers: list[str], rows: list[dict]) -> None:
 
 
 def load_baseline(path: Path) -> tuple[list[str], list[dict]]:
-    """基准清单统一补出「导入行号」：表头是第 1 行，数据从第 2 行开始。"""
+    """基准清单统一补出「导入行号」，列顺序完全沿用基准 CSV 的真实表头。
+
+    用户原始台账可能是 22 列（无「二维码」），也可能是旧版 23 列，
+    甚至带自定义列。这里不再按固定字段表裁剪，避免凭空补列或丢列。
+    """
     headers, rows = read_csv(path)
+    source = [h for h in headers if h and h != ROW_KEY]
+    if not source:
+        source = list(LEGACY_SOURCE_FIELDS)
     normalized = []
     for index, row in enumerate(rows):
-        item = {field: row.get(field, "") for field in SOURCE_FIELDS}
+        item = {field: row.get(field, "") for field in source}
         raw = (row.get(ROW_KEY) or "").strip()
         item[ROW_KEY] = raw if raw.isdigit() else str(index + 2)
         for extra in (COLLECTOR, "照片文件名", "采集状态", "采集时间", "采集备注"):
-            if extra in headers:
+            if extra in headers and extra not in item:
                 item[extra] = row.get(extra, "")
         normalized.append(item)
-    return headers, normalized
+    return [ROW_KEY] + source, normalized
 
 
 def unpack(path: Path, workdir: Path) -> Path:
@@ -180,19 +188,40 @@ def load_package(folder: Path, source: Path) -> dict | None:
 
 
 def latest_per_collector(packages: list[dict]) -> list[dict]:
-    """同一人员代号多次导出，只保留最新的包。"""
-    latest: dict[str, dict] = {}
+    """同一人员代号多次导出只保留最新一次，但同一次导出的分片包必须全部保留。
+
+    只按人员代号去重是错误的：App 端超过 DEFAULT_MAX_RECORDS（500 行）会把一次
+    导出拆成「导出_张伟_p01.zip / _p02 / _p03…」，每个分片的「人员代号」都相同，
+    按人员代号去重会让除最新那个分片之外的数据全部静默丢失——1616 行台账单人
+    采集必然触发。
+
+    区分「两次导出」和「一次导出的两个分片」看导入行号集合：
+      - 两次导出都是全量快照，行号集合必然相交 → 旧的整个丢掉；
+      - 同一次导出的分片行号互补，互不相交 → 全部保留。
+    从新到旧处理，只要和已保留的某一批有交集，就说明它属于更旧的那次导出。
+    """
+    by_collector: dict[str, list[dict]] = {}
     for package in packages:
-        current = latest.get(package["collector"])
-        if current is None or package["mtime"] >= current["mtime"]:
-            latest[package["collector"]] = package
-    return list(latest.values())
+        by_collector.setdefault(package["collector"], []).append(package)
+
+    kept: list[dict] = []
+    for group in by_collector.values():
+        group.sort(key=lambda item: item["mtime"], reverse=True)
+        batches: list[set[str]] = []
+        for package in group:
+            rows = set(package["rows"].keys())
+            if any(rows & seen for seen in batches):
+                continue
+            batches.append(rows)
+            kept.append(package)
+    return kept
 
 
 def merge(baseline: list[dict], packages: list[dict]) -> dict:
     final_rows: list[dict] = []
     conflicts: list[dict] = []
     missing: list[dict] = []
+    mismatches: list[dict] = []
 
     collectors = sorted({package["collector"] for package in packages})
 
@@ -212,8 +241,29 @@ def merge(baseline: list[dict], packages: list[dict]) -> dict:
             if row is None:
                 continue
             collector = package["collector"]
+            # 行号错位守卫：采集包里的「财政编号」必须和基准清单同一行号的编号一致。
+            # 两头对不上说明基准 CSV 的表头行基准和 App 里的不一致（例如用户原始
+            # xlsx 带一行大标题，App 的 locateHeaderRow 会跳过它并从 headerRow+1 编号，
+            # 而这里对纯 CSV 只能假定第 1 行是表头），继续合并会把采集结果挂到
+            # 相邻资产上且毫无提示，比直接报错严重得多。
+            base_code = str(base_row.get("财政编号") or "").strip()
+            package_code = str(row.get("财政编号") or "").strip()
+            if base_code and package_code and base_code != package_code:
+                mismatches.append(
+                    {
+                        ROW_KEY: key,
+                        "人员代号": collector,
+                        "基准财政编号": base_code,
+                        "采集包财政编号": package_code,
+                    }
+                )
+                continue
             for field in EDITABLE_FIELDS:
                 value = row.get(field, base_row.get(field, ""))
+                # 手机端历史版本可能把缺失值写成空串或字面 "null"，这类值不能
+                # 当成「现场把字段改成了空」，否则会把基准清单里的真实值覆盖掉。
+                if value is None or value == "" or value == "null":
+                    continue
                 if value != base_row.get(field, ""):
                     per_field.setdefault(field, []).append((collector, value))
 
@@ -292,6 +342,7 @@ def merge(baseline: list[dict], packages: list[dict]) -> dict:
         "conflicts": conflicts,
         "missing": missing,
         "outside": outside_summary,
+        "mismatches": mismatches,
         "collectors": collectors,
         "packages": packages,
     }
@@ -330,13 +381,18 @@ def write_report(path: Path, result: dict, photo_count: int, baseline_count: int
         "冲突记录数：{}".format(len(result["conflicts"])),
         "漏采行数：{}".format(len(result["missing"])),
         "清单外资产条数：{}".format(len(result["outside"])),
+        "行号错位条数：{}".format(len(result["mismatches"])),
         "复制照片数：{}".format(photo_count),
         "",
         "说明：",
         "1. 只读字段始终以基准清单为准，现场只能修改 9 个常用字段。",
         "2. 同一字段多人提交不同值时不自动覆盖，请按「冲突清单.csv」人工裁决。",
-        "3. 同一人员代号多次导出，本脚本只取最新一次；不同人员代号累加合并。",
+        "3. 同一人员代号多次导出，本脚本只取最新一次；同一次导出被拆成的多个分片包"
+        "（_p01/_p02…）会全部参与合并；不同人员代号累加合并。",
         "4. 「漏采清单.csv」是没有任何照片的资产，需要补采。",
+        "5. 「行号错位清单.csv」不为空说明基准清单的行号基准和采集包对不上"
+        "（常见于原始 xlsx 带标题行、却被转成了 CSV 当基准）。"
+        "这些行没有合并，请改用 App 导出的「资产清单_更新.csv」作基准后重跑。",
     ]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -348,7 +404,7 @@ def run(baseline_path: Path, package_paths: list[Path], out_dir: Path) -> dict:
     workdir = Path(tempfile.mkdtemp(prefix="merge_", dir=str(out_dir)))
 
     try:
-        _, baseline_rows = load_baseline(baseline_path)
+        baseline_headers, baseline_rows = load_baseline(baseline_path)
         packages: list[dict] = []
         for path in package_paths:
             folder = unpack(path, workdir)
@@ -361,7 +417,11 @@ def run(baseline_path: Path, package_paths: list[Path], out_dir: Path) -> dict:
         packages = latest_per_collector(packages)
         result = merge(baseline_rows, packages)
 
-        final_headers = [ROW_KEY] + SOURCE_FIELDS + ["照片文件名", "采集状态", "采集时间", "采集备注", COLLECTOR]
+        # 输出列顺序 = 基准清单真实表头 + 采集附加列；已在基准里的不重复追加。
+        final_headers = list(baseline_headers)
+        for extra in ("照片文件名", "采集状态", "采集时间", "采集备注", COLLECTOR):
+            if extra not in final_headers:
+                final_headers.append(extra)
         write_csv(out_dir / "资产清单_最终.csv", final_headers, result["rows"])
         write_csv(
             out_dir / "冲突清单.csv",
@@ -378,6 +438,18 @@ def run(baseline_path: Path, package_paths: list[Path], out_dir: Path) -> dict:
             ["财政编号", "照片文件名", "扫码结果", "拍摄时间", "设备标识", COLLECTOR, "备注"],
             result["outside"],
         )
+        # 只有真的错位才写这个文件，避免每次多出一个空表让人以为是问题。
+        if result["mismatches"]:
+            write_csv(
+                out_dir / "行号错位清单.csv",
+                [ROW_KEY, "人员代号", "基准财政编号", "采集包财政编号"],
+                result["mismatches"],
+            )
+            print(
+                "警告：{} 行行号错位，基准清单与采集包的行号基准不一致，"
+                "这些行未合并。详见「行号错位清单.csv」。".format(len(result["mismatches"])),
+                file=sys.stderr,
+            )
         photo_count = copy_photos(packages, out_dir / "照片库")
         write_report(out_dir / "合并报告.txt", result, photo_count, len(baseline_rows))
         return result
@@ -393,8 +465,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     result = run(Path(args.baseline), [Path(p) for p in args.packages], Path(args.out))
-    print("合并完成：{} 行，冲突 {} 条，漏采 {} 条，清单外 {} 条".format(
-        len(result["rows"]), len(result["conflicts"]), len(result["missing"]), len(result["outside"])
+    print("合并完成：{} 行，冲突 {} 条，漏采 {} 条，清单外 {} 条，行号错位 {} 条".format(
+        len(result["rows"]), len(result["conflicts"]), len(result["missing"]),
+        len(result["outside"]), len(result["mismatches"])
     ))
     return 0
 

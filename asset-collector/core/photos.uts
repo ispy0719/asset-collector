@@ -1,3 +1,5 @@
+import { charCode } from './chars.uts'
+
 const DEFAULT_EXT: string = '.jpg'
 const FALLBACK_PART: string = 'asset'
 
@@ -30,7 +32,7 @@ export function sanitizeFilePart(value: string): string {
   const trimmed: string = value.trim()
   let out: string = ''
   for (let i: number = 0; i < trimmed.length; i++) {
-    const c: number = trimmed.charCodeAt(i)
+    const c: number = charCode(trimmed, i)
     const illegal: boolean =
       c < 32 ||
       c === 127 ||
@@ -76,7 +78,7 @@ function maxSequence(baseName: string, existing: string[]): number {
     }
     let numeric: boolean = true
     for (let d: number = 0; d < numberPart.length; d++) {
-      const c: number = numberPart.charCodeAt(d)
+      const c: number = charCode(numberPart, d)
       if (c < 48 || c > 57) {
         numeric = false
         break

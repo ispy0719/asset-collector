@@ -15,11 +15,17 @@ import { transformSync } from 'esbuild'
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const project = join(root, 'asset-collector')
 
+// HBuilderX 本地打包会在 unpackage/dist/build/.uvue/ 下生成中间产物，
+// 那些 .uvue 是编译输出（没有 <script> 块），不能当源码检查；node_modules / out 同理。
+const SKIP_DIRS = new Set(['node_modules', 'unpackage', 'out', 'dist', '.git', '.venv'])
+
 function collect(dir, ext, out = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name)
-    if (entry.isDirectory()) collect(path, ext, out)
-    else if (path.endsWith(ext)) out.push(path)
+    if (entry.isDirectory()) {
+      if (SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) continue
+      collect(path, ext, out)
+    } else if (path.endsWith(ext)) out.push(path)
   }
   return out
 }
@@ -30,13 +36,68 @@ const fail = message => {
   console.log('FAIL ' + message)
 }
 
+/**
+ * UTS → Kotlin 的禁用写法。
+ *
+ * 这些在 TypeScript 里完全合法，esbuild 也不会报错，只有 HBuilderX 真的翻译成
+ * Kotlin / ArkTS 时才炸，而且报错位置在几百行外的生成文件里。这一轮为了把
+ * `:uniappx:compileReleaseKotlin` 的错误从 61 条清到 0 条，逐个踩过一遍，
+ * 这里把它们设成守门规则，避免以后又写回去。
+ *
+ * 只检查代码行：注释里提到这些写法是说明文档，不该误报。
+ */
+const BANNED = [
+  { pattern: /[=!]==\s*undefined\b/, why: 'Kotlin 没有 undefined 符号，用 == null / != null' },
+  { pattern: /:\s*unknown\b/, why: 'unknown 会被翻成 Kotlin 星投影 *，写 any' },
+  { pattern: /\bObject\.keys\s*\(/, why: 'Kotlin 后端没有 Object.keys，按已知列枚举' },
+  // core/chars.uts 就是这个缺陷的收口层，它是唯一允许直接调原生字符 API 的地方。
+  { pattern: /\.charCodeAt\s*\(/, why: 'charCodeAt 返回可空，用 core/chars.uts 的 charCode', except: ['chars.uts'] },
+  { pattern: /\.fromCodePoint\s*\(/, why: 'Kotlin 后端没有 fromCodePoint，用 core/chars.uts', except: ['chars.uts'] },
+  { pattern: /\.startsWith\s*\([^)]*,/, why: '双参 startsWith 不存在，先 substring 再比' },
+  { pattern: /new Uint8Array\([^)]*\)\.set\s*\(/, why: 'Uint8Array.set(subarray) 不存在，逐字节或整体拷贝' }
+]
+
+function codeLines(source) {
+  const lines = source.split(/\r?\n/)
+  const kept = []
+  let inBlock = false
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    const trimmed = line.trim()
+    if (inBlock) {
+      if (trimmed.includes('*/')) inBlock = false
+      continue
+    }
+    if (trimmed.startsWith('/*')) {
+      if (!trimmed.includes('*/')) inBlock = true
+      continue
+    }
+    if (trimmed.startsWith('//') || trimmed.startsWith('*')) continue
+    kept.push({ number: i + 1, text: line })
+  }
+  return kept
+}
+
+function checkBanned(file, source) {
+  for (const { number, text } of codeLines(source)) {
+    for (const rule of BANNED) {
+      if (rule.except && rule.except.some(name => file.endsWith(name))) continue
+      if (rule.pattern.test(text)) {
+        fail(file + ':' + number + ' 禁用写法「' + text.trim() + '」——' + rule.why)
+      }
+    }
+  }
+}
+
 const utsFiles = collect(project, '.uts')
 for (const file of utsFiles) {
+  const source = readFileSync(file, 'utf8')
   try {
-    transformSync(readFileSync(file, 'utf8'), { loader: 'ts' })
+    transformSync(source, { loader: 'ts' })
   } catch (error) {
     fail(file + '\n' + error.message.split('\n').slice(0, 5).join('\n'))
   }
+  checkBanned(file, source)
 }
 
 const uvueFiles = collect(project, '.uvue')
@@ -53,6 +114,7 @@ for (const file of uvueFiles) {
     fail(file + '\n' + error.message.split('\n').slice(0, 5).join('\n'))
     continue
   }
+  checkBanned(file, script[1])
   const template = (source.match(/<template>([\s\S]*)<\/template>/) || [])[1] || ''
   const open = (template.match(/<view[\s>]/g) || []).length
   const close = (template.match(/<\/view>/g) || []).length

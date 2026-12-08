@@ -1,3 +1,5 @@
+import { copyRange } from './chars.uts'
+
 /**
  * DEFLATE 解压（RFC 1951），只支持 raw 流（不带 zlib 头和 adler32 校验）。
  *
@@ -141,7 +143,7 @@ function decodeSymbol(st: BitState, h: Huffman): number {
 function appendByte(out: OutState, value: number): void {
   if (out.len >= out.buf.length) {
     const grown: Uint8Array = new Uint8Array(out.buf.length * 2)
-    grown.set(out.buf, 0)
+    copyRange(grown, 0, out.buf, 0, out.buf.length)
     out.buf = grown
   }
   out.buf[out.len] = value

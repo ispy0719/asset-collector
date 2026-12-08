@@ -77,4 +77,27 @@ describe('state persistence', () => {
     expect(deserializeState('{}').assets).toEqual([])
     expect(deserializeState('{"assets":[{"importRow":2,"code":"x","fields":{}}]}').assets).toHaveLength(1)
   })
+
+  it('keeps the real column model across a save/load round-trip', () => {
+    const state = createEmptyState()
+    state.columns = ['归属', '财政编号', '资产名称', '二维码']
+    const restored = deserializeState(serializeState(state))
+    expect(restored.columns).toEqual(['归属', '财政编号', '资产名称', '二维码'])
+  })
+
+  it('rebuilds the column model from the first asset when an old state.json has none', () => {
+    // 旧版 state.json 没有 columns 字段，但清单可能是含「二维码」的 23 列旧模板。
+    // 直接退回 22 列默认表头会让详情页和「资产清单_更新.csv」少一列。
+    const legacy = JSON.stringify({
+      assets: [{ importRow: 2, code: 'x', fields: { 归属: '本级', 财政编号: 'x', 二维码: 'QR1' } }]
+    })
+    const restored = deserializeState(legacy)
+    expect(restored.columns).toEqual(['归属', '财政编号', '二维码'])
+  })
+
+  it('falls back to the default 22-column model when there is nothing to derive from', () => {
+    const restored = deserializeState('{}')
+    expect(restored.columns).toEqual(createEmptyState().columns)
+    expect(restored.columns).not.toContain('二维码')
+  })
 })

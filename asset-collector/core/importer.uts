@@ -1,17 +1,31 @@
 import type { CsvTable } from './types.uts'
+import { emptyRecord } from './records.uts'
+import { textOrEmpty } from './text.uts'
 
 /**
- * 资产表 A–W 共 23 列，顺序与源 Excel 一致。
- * 第 6 列「二维码」在源表中全空，但必须保留，否则回写原表会整体错列。
- * 导入按列名映射，不按位置，避免用户调整列序后错位。
+ * 列模型：以「用户导入文件的真实表头」为准，不再假设固定 23 列。
+ *
+ * 背景：早期模板是 A–W 共 23 列，第 6 列「二维码」是全空的预留列；
+ * 但用户实际台账是 A–V 共 22 列、根本没有「二维码」列。旧代码把
+ * REQUIRED_COLUMNS 当成导入必需校验，导致原始文件上传直接报
+ * 「CSV 缺少必需列：二维码」。
+ *
+ * 现在：
+ * - CANONICAL_COLUMNS 是标准列顺序（22 列），只用于默认展示顺序；
+ * - OPTIONAL_COLUMNS 是历史台账可能出现的额外列，有则保留、无则不要求；
+ * - KNOWN_COLUMNS 是表头识别与字段白名单用的已知列全集；
+ * - CORE_COLUMNS 才是唯一的导入必需列（扫码匹配键）；
+ * - buildImport 返回的 columns 是本文件真实表头，贯穿展示 / 导出 / 回写，
+ *   因此不会凭空补出用户文件里没有的列，也不会整体错列。
  */
-export const REQUIRED_COLUMNS: string[] = [
+
+/** 标准列顺序：与用户原始台账 A–V 一致，不含二维码。 */
+export const CANONICAL_COLUMNS: string[] = [
   '归属',
   '资产分类代码',
   '资产编号',
   '卡片编号',
   '财政编号',
-  '二维码',
   '资产名称',
   '资产分类',
   '价值类型',
@@ -30,6 +44,21 @@ export const REQUIRED_COLUMNS: string[] = [
   '备注',
   '待报'
 ]
+
+/** 旧版台账里的全空预留列：有就原样保留，没有不影响导入。 */
+export const OPTIONAL_COLUMNS: string[] = ['二维码']
+
+/** 表头识别 / 字段白名单用的已知列全集。 */
+export const KNOWN_COLUMNS: string[] = CANONICAL_COLUMNS.concat(OPTIONAL_COLUMNS)
+
+/**
+ * 兼容旧引用的别名。注意：它现在只是「已知列全集」，不再是导入必需列。
+ * 导入校验只看 CORE_COLUMNS。
+ */
+export const REQUIRED_COLUMNS: string[] = KNOWN_COLUMNS
+
+/** 唯一真正必需的列：扫码读到的财政编号要靠它定位资产。 */
+export const CORE_COLUMNS: string[] = ['财政编号']
 
 export type ImportAnomaly = {
   importRow: number
@@ -52,6 +81,8 @@ export type ImportSummary = {
   duplicateGroups: number
   anomalies: ImportAnomaly[]
   assets: ImportedAsset[]
+  /** 本次导入文件的真实表头（按文件里的顺序，去掉空名与重复）。 */
+  columns: string[]
 }
 
 /** 只去掉首尾空格，用于匹配；原始值仍然完整保留在 fields 里。 */
@@ -59,11 +90,29 @@ function normalizeCode(raw: string): string {
   return raw.trim()
 }
 
-function buildFields(headers: string[], row: string[]): Record<string, string> {
-  const fields: Record<string, string> = {}
+/** 真实表头：保留文件里的顺序，跳过空列名和重复列名。 */
+export function resolveColumns(headers: string[]): string[] {
+  const columns: string[] = []
   for (let i: number = 0; i < headers.length; i++) {
+    const name: string = headers[i].trim()
+    if (name.length === 0 || columns.indexOf(name) >= 0) {
+      continue
+    }
+    columns.push(name)
+  }
+  return columns
+}
+
+function buildFields(headers: string[], row: string[]): Record<string, string> {
+  // 不能写 `= {}`：UTS 会生成 Kotlin 的裸 `Record()`，泛型参数丢失后编译不过。
+  const fields: Record<string, string> = emptyRecord()
+  for (let i: number = 0; i < headers.length; i++) {
+    const name: string = headers[i].trim()
+    if (name.length === 0) {
+      continue
+    }
     const value: string = i < row.length ? row[i] : ''
-    fields[headers[i]] = value
+    fields[name] = value
   }
   return fields
 }
@@ -75,18 +124,22 @@ function buildFields(headers: string[], row: string[]): Record<string, string> {
  */
 export function buildImport(table: CsvTable, headerRow: number = 1): ImportSummary {
   const headers: string[] = table.headers
+  const columns: string[] = resolveColumns(headers)
   const missing: string[] = []
-  for (let i: number = 0; i < REQUIRED_COLUMNS.length; i++) {
-    const column: string = REQUIRED_COLUMNS[i]
-    if (headers.indexOf(column) < 0) {
+  for (let i: number = 0; i < CORE_COLUMNS.length; i++) {
+    const column: string = CORE_COLUMNS[i]
+    if (columns.indexOf(column) < 0) {
       missing.push(column)
     }
   }
   if (missing.length > 0) {
-    throw new Error('CSV 缺少必需列：' + missing.join('、'))
+    throw new Error(
+      '表格缺少用于扫码定位的列：' + missing.join('、') +
+        '。请确认选的是资产台账、且表头行包含「财政编号」。'
+    )
   }
   if (table.rows.length === 0) {
-    throw new Error('CSV 没有数据行，请确认文件是“另存为 CSV UTF-8”且包含资产数据。')
+    throw new Error('表格没有数据行，请确认文件包含资产数据。')
   }
 
   const assets: ImportedAsset[] = []
@@ -98,7 +151,7 @@ export function buildImport(table: CsvTable, headerRow: number = 1): ImportSumma
   for (let r: number = 0; r < table.rows.length; r++) {
     const importRow: number = r + offset + 1
     const fields: Record<string, string> = buildFields(headers, table.rows[r])
-    const code: string = normalizeCode(fields['财政编号'])
+    const code: string = normalizeCode(textOrEmpty(fields['财政编号']))
     const asset: ImportedAsset = { importRow, fields, code }
     assets.push(asset)
 
@@ -139,7 +192,7 @@ export function buildImport(table: CsvTable, headerRow: number = 1): ImportSumma
         importRow: asset.importRow,
         kind: 'empty_code',
         code: '',
-        assetCode: asset.fields['资产编号'],
+        assetCode: textOrEmpty(asset.fields['资产编号']),
         detail: '财政编号为空，无法扫码匹配'
       } as ImportAnomaly)
       continue
@@ -150,7 +203,7 @@ export function buildImport(table: CsvTable, headerRow: number = 1): ImportSumma
         importRow: asset.importRow,
         kind: 'duplicate_code',
         code: asset.code,
-        assetCode: asset.fields['资产编号'],
+        assetCode: textOrEmpty(asset.fields['资产编号']),
         detail: '财政编号重复，共 ' + groupRows.length.toString() + ' 行，扫码后需人工选择'
       } as ImportAnomaly)
     }
@@ -162,7 +215,8 @@ export function buildImport(table: CsvTable, headerRow: number = 1): ImportSumma
     emptyCodes,
     duplicateGroups,
     anomalies,
-    assets
+    assets,
+    columns
   }
   return summary
 }

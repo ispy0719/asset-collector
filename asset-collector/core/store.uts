@@ -1,5 +1,8 @@
 import type { ImportedAsset } from './importer.uts'
+import { CANONICAL_COLUMNS } from './importer.uts'
+import { charCode } from './chars.uts'
 
+// 新增 columns 字段后仍保持 1：老 state.json 反序列化时自动补默认列，无需迁移。
 export const SCHEMA_VERSION: number = 1
 export const COLLECTOR_ID_MAX_LENGTH: number = 20
 
@@ -41,6 +44,8 @@ export type AppState = {
   changes: FieldChange[]
   settings: Settings
   archivedAt: string | null
+  /** 本次导入文件的真实表头列顺序，贯穿详情页渲染与「资产清单_更新.csv」导出。 */
+  columns: string[]
 }
 
 /**
@@ -59,7 +64,7 @@ export function collectorIdError(value: string): string | null {
     return '人员代号首尾不能有空格'
   }
   for (let i: number = 0; i < value.length; i++) {
-    const c: number = value.charCodeAt(i)
+    const c: number = charCode(value, i)
     const isDigit: boolean = c >= 48 && c <= 57
     const isUpper: boolean = c >= 65 && c <= 90
     const isLower: boolean = c >= 97 && c <= 122
@@ -84,7 +89,8 @@ export function createEmptyState(): AppState {
     records: [],
     changes: [],
     settings,
-    archivedAt: null
+    archivedAt: null,
+    columns: CANONICAL_COLUMNS.slice()
   }
   return state
 }
@@ -96,7 +102,8 @@ function copyState(state: AppState): AppState {
     records: state.records,
     changes: state.changes,
     settings: state.settings,
-    archivedAt: state.archivedAt
+    archivedAt: state.archivedAt,
+    columns: state.columns
   }
   return next
 }
@@ -112,6 +119,13 @@ export function setCollectorId(state: AppState, value: string): AppState {
     photoQuality: state.settings.photoQuality,
     continuousScan: state.settings.continuousScan
   }
+  return next
+}
+
+/** 导入新台账时替换列模型；老状态没有 columns 时由反序列化补默认列。 */
+export function setColumns(state: AppState, columns: string[]): AppState {
+  const next: AppState = copyState(state)
+  next.columns = columns.slice()
   return next
 }
 

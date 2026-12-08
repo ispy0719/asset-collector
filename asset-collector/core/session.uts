@@ -1,6 +1,7 @@
 import type { AppState } from './store.uts'
 import { createEmptyState } from './store.uts'
 import type { PhotoFile } from './export-package.uts'
+import { KNOWN_COLUMNS } from './importer.uts'
 
 /**
  * 进程内会话：所有页面共享同一份 AppState。
@@ -50,23 +51,51 @@ export function deserializeState(text: string): AppState {
   }
   const parsed = JSON.parse(text) as AppState
   const base: AppState = createEmptyState()
-  if (parsed.assets !== undefined && parsed.assets !== null) {
+  if (parsed.assets != null) {
     base.assets = parsed.assets
   }
-  if (parsed.records !== undefined && parsed.records !== null) {
+  if (parsed.records != null) {
     base.records = parsed.records
   }
-  if (parsed.changes !== undefined && parsed.changes !== null) {
+  if (parsed.changes != null) {
     base.changes = parsed.changes
   }
-  if (parsed.settings !== undefined && parsed.settings !== null) {
+  if (parsed.settings != null) {
     base.settings = parsed.settings
   }
-  if (parsed.archivedAt !== undefined) {
+  if (parsed.archivedAt != null) {
     base.archivedAt = parsed.archivedAt
   }
-  if (parsed.schemaVersion !== undefined) {
+  if (parsed.schemaVersion != null) {
     base.schemaVersion = parsed.schemaVersion
+  }
+  // 老版本 state.json 没有 columns：createEmptyState 已给出 22 列默认表头，
+  // 只有文件里确实带了有效列模型才覆盖，避免把已有清单的列顺序冲掉。
+  if (parsed.columns != null && parsed.columns.length > 0) {
+    base.columns = parsed.columns
+  } else if (base.assets.length > 0) {
+    // 更老的 state.json 完全没有 columns，但可能已经导入过 23 列旧模板的清单。
+    // 从第一行的字段里还原表头，否则升级后会退回 22 列，
+    // 详情页与「资产清单_更新.csv」都会少一列（旧模板的「二维码」）。
+    //
+    // 不用 Object.keys(fields)：Kotlin 后端没有 Object.keys，生成的
+    // `Object.keys(...)` 会直接报 Unresolved reference 'keys'。旧版本的
+    // 列只可能是已知列全集里的那些，所以按 KNOWN_COLUMNS 的顺序逐个查
+    // 「这一列在字段里有没有值」即可，既不会凭空补列，也不会漏掉空值列
+    // （空字符串照样算「有这一列」）。
+    // 副作用：可选列「二维码」会排到最后一列，与旧模板的第 6 列不同；
+    // 这只影响旧数据的列顺序，值不会错位。
+    const first: Record<string, string> = base.assets[0].fields
+    const keys: string[] = []
+    for (let i: number = 0; i < KNOWN_COLUMNS.length; i++) {
+      const name: string = KNOWN_COLUMNS[i]
+      if (first[name] != null) {
+        keys.push(name)
+      }
+    }
+    if (keys.length > 0) {
+      base.columns = keys
+    }
   }
   return base
 }

@@ -36,8 +36,8 @@
 <script lang="uts">
 import { buildRecordRows } from '../../core/view-models.uts'
 import type { RecordRow } from '../../core/view-models.uts'
-import { filterRecords } from '../../core/records-view.uts'
-import type { RecordFilter } from '../../core/records-view.uts'
+import { buildFilterTabs, filterRecords } from '../../core/records-view.uts'
+import type { FilterTab, RecordFilter } from '../../core/records-view.uts'
 import { getState, setState } from '../../core/session.uts'
 import { addChange, removeRecord } from '../../core/store.uts'
 import type { AppState, CollectionRecord } from '../../core/store.uts'
@@ -49,15 +49,13 @@ export default {
     return {
       filter: 'all' as RecordFilter,
       rows: [] as RecordRow[],
-      tabs: [
-        { key: 'all', label: '全部' },
-        { key: 'collected', label: '已采集' },
-        { key: 'missing', label: '未采集' },
-        { key: 'changed', label: '有改动' }
-      ]
+      // 必须空数组 + 元素类型：直接写对象字面量数组会被推成
+      // UTSArray<UTSJSONObject>，模板里 tab.key / tab.label 在 Kotlin 侧就没有这两个成员。
+      tabs: [] as FilterTab[]
     }
   },
   onLoad() {
+    this.tabs = buildFilterTabs()
     this.reload()
   },
   onShow() {
@@ -86,14 +84,17 @@ export default {
       uni.showModal({
         title: '删除采集记录',
         content: '会删除这一行的照片和对应关系，已修改的字段不会回滚。确定删除？',
-        success: (first: { confirm: boolean }) => {
+        // 回调形参不写类型注解，让 UTS 按 uni 的 d.ts 上下文推断。
+        // 自己写一个形状相同的命名类型（ConfirmResult）在 Kotlin 侧是另一个类，
+        // 会报 Function1<ConfirmResult, Unit> 与 ShowModalSuccess 不匹配。
+        success: (first) => {
           if (!first.confirm) {
             return
           }
           uni.showModal({
             title: '再次确认',
             content: '删除后照片文件无法恢复，请确认已经导出过需要的数据。',
-            success: (second: { confirm: boolean }) => {
+            success: (second) => {
               if (second.confirm) {
                 this.doDelete(importRow)
               }

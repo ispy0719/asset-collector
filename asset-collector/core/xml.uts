@@ -1,3 +1,5 @@
+import { charCode, fromCodePoint } from './chars.uts'
+
 /**
  * 极简 XML 扫描器：不做 DOM，只按文档顺序吐出标签和文本节点。
  *
@@ -54,22 +56,22 @@ export function nextTag(xml: string, from: number): XmlTag | null {
       return null
     }
 
-    if (xml.startsWith('<!--', lt)) {
+    if (xml.substring(lt, lt + 4) === '<!--') {
       pos = skipPast(xml, lt + 4, '-->')
       if (pos < 0) return null
       continue
     }
-    if (xml.startsWith('<![CDATA[', lt)) {
+    if (xml.substring(lt, lt + 9) === '<![CDATA[') {
       pos = skipPast(xml, lt + 9, ']]>')
       if (pos < 0) return null
       continue
     }
-    if (xml.startsWith('<?', lt)) {
+    if (xml.substring(lt, lt + 2) === '<?') {
       pos = skipPast(xml, lt + 2, '?>')
       if (pos < 0) return null
       continue
     }
-    if (xml.startsWith('<!', lt)) {
+    if (xml.substring(lt, lt + 2) === '<!') {
       // DOCTYPE 之类：内部子集可能含 '>'，这里只处理没有子集的情况
       pos = skipPast(xml, lt + 2, '>')
       if (pos < 0) return null
@@ -84,7 +86,7 @@ export function nextTag(xml: string, from: number): XmlTag | null {
       cursor += 1
     }
     const nameStart: number = cursor
-    while (cursor < len && isNameChar(xml.charCodeAt(cursor))) {
+    while (cursor < len && isNameChar(charCode(xml, cursor))) {
       cursor += 1
     }
     if (cursor === nameStart) {
@@ -101,7 +103,7 @@ export function nextTag(xml: string, from: number): XmlTag | null {
     let quote: number = 0
     let close: number = -1
     while (cursor < len) {
-      const code: number = xml.charCodeAt(cursor)
+      const code: number = charCode(xml, cursor)
       if (quote !== 0) {
         if (code === quote) {
           quote = 0
@@ -121,8 +123,8 @@ export function nextTag(xml: string, from: number): XmlTag | null {
     // 自闭合判定要跳过 `>` 前的空白：`<c r="A1" />` 也算自闭合，
     // 只看 close-1 是不是 '/' 会把这种写法当普通开标签，导致后面整行数据丢失。
     let selfMarker: number = close - 1
-    while (selfMarker > lt && (xml.charCodeAt(selfMarker) === 32 || xml.charCodeAt(selfMarker) === 9 ||
-      xml.charCodeAt(selfMarker) === 10 || xml.charCodeAt(selfMarker) === 13)) {
+    while (selfMarker > lt && (charCode(xml, selfMarker) === 32 || charCode(xml, selfMarker) === 9 ||
+      charCode(xml, selfMarker) === 10 || charCode(xml, selfMarker) === 13)) {
       selfMarker -= 1
     }
     const selfClose: boolean = !end && selfMarker > lt && xml.charAt(selfMarker) === '/'
@@ -145,32 +147,32 @@ export function attrOf(tag: XmlTag, name: string): string {
   const len: number = raw.length
   let pos: number = 1
   // 跳过标签名和结束斜杠
-  while (pos < len && isNameChar(raw.charCodeAt(pos))) {
+  while (pos < len && isNameChar(charCode(raw, pos))) {
     pos += 1
   }
   while (pos < len) {
-    while (pos < len && (raw.charCodeAt(pos) === 32 || raw.charCodeAt(pos) === 9 ||
-      raw.charCodeAt(pos) === 10 || raw.charCodeAt(pos) === 13 || raw.charCodeAt(pos) === 47)) {
+    while (pos < len && (charCode(raw, pos) === 32 || charCode(raw, pos) === 9 ||
+      charCode(raw, pos) === 10 || charCode(raw, pos) === 13 || charCode(raw, pos) === 47)) {
       pos += 1
     }
     if (pos >= len || raw.charAt(pos) === '>') {
       return ''
     }
     const keyStart: number = pos
-    while (pos < len && raw.charCodeAt(pos) !== 61 && raw.charCodeAt(pos) !== 32 &&
-      raw.charCodeAt(pos) !== 62) {
+    while (pos < len && charCode(raw, pos) !== 61 && charCode(raw, pos) !== 32 &&
+      charCode(raw, pos) !== 62) {
       pos += 1
     }
     const key: string = raw.substring(keyStart, pos)
-    while (pos < len && raw.charCodeAt(pos) !== 61) {
+    while (pos < len && charCode(raw, pos) !== 61) {
       pos += 1
     }
     if (pos >= len) {
       return ''
     }
     pos += 1 // 跳过 '='
-    while (pos < len && (raw.charCodeAt(pos) === 32 || raw.charCodeAt(pos) === 9 ||
-      raw.charCodeAt(pos) === 10 || raw.charCodeAt(pos) === 13)) {
+    while (pos < len && (charCode(raw, pos) === 32 || charCode(raw, pos) === 9 ||
+      charCode(raw, pos) === 10 || charCode(raw, pos) === 13)) {
       pos += 1
     }
     const quote: string = raw.charAt(pos)
@@ -225,10 +227,10 @@ export function decodeXmlEntities(text: string): string {
       out += "'"
     } else if (body.startsWith('#x') || body.startsWith('#X')) {
       const code: number = parseInt(body.substring(2), 16)
-      out += isNaN(code) || code < 0 || code > 0x10ffff ? '&' + body + ';' : String.fromCodePoint(code)
+      out += isNaN(code) || code < 0 || code > 0x10ffff ? '&' + body + ';' : fromCodePoint(code)
     } else if (body.startsWith('#')) {
       const code: number = parseInt(body.substring(1), 10)
-      out += isNaN(code) || code < 0 || code > 0x10ffff ? '&' + body + ';' : String.fromCodePoint(code)
+      out += isNaN(code) || code < 0 || code > 0x10ffff ? '&' + body + ';' : fromCodePoint(code)
     } else {
       out += '&' + body + ';'
     }

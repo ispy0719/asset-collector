@@ -1,6 +1,6 @@
 # 财政资产采集器（uni-app x 三端）
 
-离线扫码拍照采集器：导入 23 列资产清单 → 扫二维码读取财政编号 → 显示并修改常用字段 → 拍照 → 导出 ZIP 发到微信 → 电脑端合并。
+离线扫码拍照采集器：导入资产清单（按源表真实表头，二维码可选） → 扫二维码读取财政编号 → 显示并修改常用字段 → 拍照 → 导出 ZIP 并自选发送方式 → 电脑端合并。
 
 覆盖平台：Android、iOS、HarmonyOS NEXT（uni-app x 一套代码）。
 
@@ -52,24 +52,24 @@ python -m pip install -r requirements.txt
 ### 2. 先验证环境
 
 ```bash
-npm run verify   # 静态检查 + 186 个 Vitest + 53 个 Python 用例
+npm run verify   # 静态检查 + 全部 Vitest + 全部 Python 用例
 ```
 
-干净检出（还没有 `out/`）时的正常结果：
+干净检出（还没有 `out/`）时的正常结果（数字仅为示例，会随用例增减变化，以实际输出为准）：
 
 ```text
-checked 26 .uts, 10 .uvue, failures: 0
-Test Files  22 passed | 1 skipped (23)
-     Tests  289 passed | 10 skipped (299)
+checked 28 .uts, 10 .uvue, failures: 0
+Test Files  23 passed | 1 skipped (24)
+     Tests  全部通过（少量 skip 为依赖真实台账的用例）
 Ran 53 tests ... OK
 ```
 
-那 10 个跳过的用例是依赖真实台账的两组（`real-import` 4 个、`e2e-merge` 的真实台账套 6 个），`out/import/资产清单_导入.csv` 生成后会自动开始跑。其余用例必须全绿，不全绿就别急着构建，先看报错。
+跳过的用例都依赖真实台账（`real-import` 一组、`e2e-merge` 的真实台账套），`out/import/资产清单_导入.csv` 生成后会自动开始跑；22 列无二维码原始台账另有独立的恒跑用例，干净检出也会覆盖。其余用例必须全绿，不全绿就别急着构建，先看报错。
 
 ### 3. 生成采集要用的数据
 
 ```bash
-# 源表 → App 导入用的 23 列 CSV（顺带出待补编号 / 重复编号 / 导入报告）
+# 源表 → App 导入用 CSV（跟随源表真实表头；顺带出待补编号 / 重复编号 / 导入报告）
 python tools/make_import_csv.py --source "信息资产（新）xlsx(1).xlsx" --out out/import
 
 # 按财政编号批量出二维码标签（含 PDF、核对表、打印进度）
@@ -107,7 +107,7 @@ asset-collector/
     zip-read.uts        零依赖 ZIP 只读（中央目录、store/deflate）
     xml.uts             流式 XML 标签扫描与实体解码
     text.uts            换行归一化、Excel 日期序列号、格式串判定
-    importer.uts        23 列映射、导入行号、空编号/重复编号异常
+    importer.uts        真实表头列模型、导入行号、空编号/重复编号异常
     matcher.uts         扫码结果提取与财政编号匹配（重复编号返回全部候选）
     fields.uts          只读/可编辑字段规则、变更记录生成
     store.uts           本地状态、人员代号校验、照片与变更追加
@@ -126,7 +126,7 @@ asset-collector/
     photo-store.uts     拍照后立即落盘
   pages/ index import scan asset records settings
   components/ AssetField CandidateRow SummaryBar
-tools/make_import_csv.py  源表 → App 导入用 23 列 CSV，另出待补编号/重复编号清单（仅标准库 + openpyxl）
+tools/make_import_csv.py  源表 → App 导入用 CSV（跟随真实表头，二维码可选），另出待补编号/重复编号清单（仅标准库 + openpyxl）
 tools/make_sheet_fixtures.py  生成 xls/xlsx/zip 解析用的样本文件（xlwt + openpyxl + 手写 XML）
 tools/merge_offline.py  电脑端合并脚本（仅标准库）
 tools/gen_qrcode_labels.py  按财政编号批量生成二维码标签（qrcode + Pillow，PDF 自写）
@@ -166,7 +166,7 @@ npm run test:checklist -- out/labels/打印核对表.html          # jsdom 验�
 python tools/make_import_csv.py --source "<源表路径>/信息资产（新）.xlsx" --out out/import
 ```
 
-产出 `out/import/资产清单_导入.csv`（23 列、UTF-8 BOM、RFC 4180）加三份清单：`待补编号.csv`、`重复编号.csv`、`导入报告.txt`。
+产出 `out/import/资产清单_导入.csv`（表头跟随源表真实列：22 列无二维码的原始台账直接可用，不补列、不重排；UTF-8 BOM、RFC 4180）加三份清单：`待补编号.csv`、`重复编号.csv`、`导入报告.txt`。只有「财政编号」是必需列，缺「二维码」不再报错。
 
 这份 CSV 同时是 App 的导入源和合并脚本的 `--baseline`，两边行号才对得上。脚本会回读自己写出的文件做校验（表头、行数、每行列数、BOM），校验不过直接以非 0 退出。
 
@@ -212,17 +212,17 @@ python tools/merge_offline.py \
 ## 已验证
 
 - CSV 解析：BOM、引号内逗号/换行、CRLF、末尾空行、空单元格不 trim。
-- 导入：23 列按列名映射、导入行号从 2 起算、空编号与重复编号统计、缺列报错。
+- 导入：按源表真实表头建列模型（22 列无二维码的原始台账直接可用）、导入行号从 2 起算、空编号与重复编号统计、只强制「财政编号」。
 - 字段：14 个只读 + 9 个可编辑，改回原值不产生变更记录，只读字段写入报错。
 - 照片命名：唯一编号 `编号_01.jpg`，重复编号追加资产编号或行号，序号不复用；磁盘已有同名文件时跳号，绝不覆盖。
 - 一行可存多张照片（拍照 1 张 + 相册最多 9 张），详情页缩略图可全屏预览、可单张删除重拍；删光退回未采集。
 - ZIP：手工写出的包能被 Python `zipfile.testzip()` 通过，二进制字节一致，中文文件名正常。
 - 导出包：5 个 CSV + 照片；501 条采集自动拆成 500/1 两包，各包只带自己的行与照片。
-- 分享：先全部落盘再分享；用户取消分享时 ZIP 仍在，可重发。
+- 导出发送：先全部落盘再让用户选通道（文件分享 / 文字分享 / 其他应用打开 / 复制路径 / 仅保存）；微信没出现在文件分享面板时仍有可用通道，ZIP 始终留在手机里可重试。
 - 合并脚本：不同字段合并、同字段冲突不覆盖、同值不冲突、无照片记漏采、清单外汇总、同人取最新包、双人照片分目录不覆盖、支持 ZIP 包。
-- 真实基准清单端到端：用 `信息资产（新）xlsx(1).xlsx` 导出的 1616 行 CSV 跑过合并，输出 1616 行、29 列（23 原列 + 5 采集列 + 导入行号），列序未错位。
+- 真实基准清单端到端：用 `信息资产（新）xlsx(1).xlsx` 导出的 1616 行 CSV 跑过合并，输出 1616 行、列数按基准清单真实表头追加采集列，列序未错位；22 列无二维码台账另有恒跑用例。
 - 导入文件生成：真实表 1616 行 → 1254 条有效编号、去重 1247 个、空编号 362 行、重复 6 组 13 行，与标签脚本统计逐项一致；回读校验通过。
-- 真实文件导入回归：把生成的 `资产清单_导入.csv` 直接喂给 App 的 `parseCsv` + `buildImport`，1616 行全部导入、每行 23 个字段无缺列、异常统计与标签脚本一致、首行行号 2、末行 1617。
+- 真实文件导入回归：把生成的 `资产清单_导入.csv` 直接喂给 App 的 `parseCsv` + `buildImport`，1616 行全部导入、每行字段数等于真实表头列数、异常统计与标签脚本一致、首行行号 2、末行 1617。
 - 跨语言全链路演练：用 App 自己的 `buildExportPackages` 把真数据打成 ZIP（含 3 张照片、1 处字段修改），交给 `merge_offline.py` 合并 → 1616 行、3 条已采集、修改值落到正确行、1613 条进漏采清单、照片落到 `照片库/A`、行号与导入行号一致。这条链路不再靠人工假设。
 - 静态检查：19 个 `.uts`、10 个 `.uvue` 脚本块全部可解析，`<view>` 标签配对，`pages.json` 声明的 6 个页面都存在。（这只能挡住低级语法错误，不等于 HBuilderX 编译通过。）
 - 二维码标签：真实表 1616 行 → 1241 张标签，与表内统计一致（空 362、重复 6 组 13 行、编号不可用 0）；1241 张 PNG 用独立解码器 jsQR 逐张回读，内容与清单 100% 一致；PDF 每页 MediaBox 等于 50×30mm，内嵌图像字节与二维码矩阵一致，xref 偏移逐项校验通过；二维码实际边长 20.65–21.77mm（模块按 4 舍 5 入取整，避免取整丢格导致偏小）。
@@ -238,7 +238,7 @@ python tools/merge_offline.py \
 | 鸿蒙 HAP | ✅ 已产出 | `out/hap/财政资产采集-0.1.0-unsigned.hap`，13.2 MB，77 条目，bundleName `uni.uniappx.aef491b`，minAPI 14 / targetAPI 20，权限 CAMERA + INTERNET |
 | uni-app x 编译 | ✅ 通过 | HBuilderX 5.38 编译器 VDOM 模式，产物 import `@dcloudio/uni-app-x-runtime`，套 `project-x.zip` 模板 |
 | 鸿蒙真机安装 | ✅ 已验证 | 已签名包装进 ALN-AL10（OpenHarmony 7.0.0.111 / API 26）并正常启动。签名用 `--sign` 接 DevEco 生成的 `.sign/sign-config.json5`，见 [docs/鸿蒙构建说明.md](docs/鸿蒙构建说明.md) 第五节 |
-| 扫码 / 拍照 / 微信分享 | ⚠️ 部分验证 | 弹出系统分享面板、生成 ZIP、手动编号查资产均已通过；扫码要真二维码、拍照要按快门，需人工过一次 |
+| 扫码 / 拍照 / 导出发送 | ⚠️ 部分验证 | 生成 ZIP、手动编号查资产均已通过；系统分享面板在鸿蒙上不显示微信（已改为多通道发送，待真机复验）；扫码要真二维码、拍照要按快门，需人工过一次 |
 | Android APK | ❌ 未产出 | 本机已装 JDK 17 + Android SDK，但还缺命令行打包方式（uni-app x 出 APK 需 DCloud 账号或离线打包工程） |
 | iOS IPA | ❌ 无法产出 | Windows 环境 + 无 Apple 证书，需 macOS 或云打包 |
 
@@ -263,10 +263,10 @@ python tools/merge_offline.py \
 | `uni.chooseFile` | Android 4.51 / iOS 4.61 / HarmonyOS 4.61；**Android 不返回 `tempFilePaths`**，只能读 `tempFiles[].path`；`extension` 后缀过滤**仅 Harmony 生效** | 两种返回都读，谁有值用谁；选完再自己校验 `.csv` 后缀，非 CSV 直接提示 |
 | `uni.env.USER_DATA_PATH` | 存在，即应用沙箱「用户文件目录（files）」 | 作为 `sandboxRoot()` 使用 |
 
-上一版代码有两处真实缺陷，已修并有测试覆盖：用户取消分享被当成导出失败（现在区分取消与失败）；安卓上 `tempFilePaths` 为空导致“没有拿到文件路径”（现在回退到 `tempFiles[].path`）。
+上一版代码有三处真实缺陷，已修并有测试覆盖：用户取消分享被当成导出失败（现在区分取消与失败）；安卓上 `tempFilePaths` 为空导致“没有拿到文件路径”（现在回退到 `tempFiles[].path`）；鸿蒙系统分享面板里微信不接收 zip 文件（现在改为导出后自选多通道发送，压缩包保持 ZIP、不换 RAR）。
 
 ## 数据与隐私
 
 - 全部数据只写 App 沙箱，不联网、不上传、不接微信 SDK。
-- 导出的 ZIP 由用户自己通过微信发送；电脑端合并脚本只在本地读写。
+- 导出的 ZIP 由用户自己选择通道发送（系统分享 / 文字 / 其他应用打开 / 复制路径）；电脑端合并脚本只在本地读写。
 - 仓库内 `tests/fixtures` 全部是合成数据，未包含真实资产清单。

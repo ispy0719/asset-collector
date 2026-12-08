@@ -7,7 +7,9 @@ import {
   buildRecordRows
 } from '../asset-collector/core/view-models.uts'
 import type { AppState } from '../asset-collector/core/store.uts'
+import { CANONICAL_COLUMNS } from '../asset-collector/core/importer.uts'
 import type { MatchResult } from '../asset-collector/core/matcher.uts'
+import { CANONICAL_COLUMNS } from '../asset-collector/core/importer.uts'
 
 const state: AppState = {
   schemaVersion: 1,
@@ -40,7 +42,8 @@ const state: AppState = {
     { importRow: 5, field: '存放地点', before: '二楼', after: '四楼', changedAt: '2026-12-08T09:00:00+08:00', collectorId: 'A' }
   ],
   settings: { collectorId: 'A', photoQuality: 'normal', continuousScan: false },
-  archivedAt: null
+  archivedAt: null,
+  columns: CANONICAL_COLUMNS
 }
 
 describe('buildHomeSummary', () => {
@@ -133,11 +136,24 @@ describe('buildRecordRows', () => {  it('sorts by newest collection time first',
 describe('buildFieldRows', () => {
   const rows = buildFieldRows(state.assets[0])
 
-  it('renders all 23 columns in source order', () => {
-    expect(rows).toHaveLength(23)
+  it('renders all 22 standard columns in source order', () => {
+    expect(rows).toHaveLength(22)
     expect(rows[0].name).toBe('归属')
     expect(rows[4].name).toBe('财政编号')
-    expect(rows[22].name).toBe('待报')
+    expect(rows[21].name).toBe('待报')
+    // 中间列也要断言：只比首尾的话，「13 只读 + 9 可编辑」的分组顺序同样能过，
+    // 但真实 A–V 表头在 rows[5] 是「资产名称」、rows[13] 是「使用年限（月）」。
+    expect(rows[5].name).toBe('资产名称')
+    expect(rows[13].name).toBe('使用年限（月）')
+    expect(rows.map(r => r.name)).toEqual(CANONICAL_COLUMNS)
+  })
+
+  it('only renders columns present in the real header', () => {
+    const cols = ['财政编号', '资产名称', '存放地点', '自定义列']
+    const custom = buildFieldRows(state.assets[0], cols)
+    expect(custom.map(r => r.name)).toEqual(cols)
+    expect(custom[3].editable).toBe(false)
+    expect(custom.some(r => r.name === '二维码')).toBe(false)
   })
 
   it('marks the read-only and editable fields correctly', () => {

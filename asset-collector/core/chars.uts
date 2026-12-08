@@ -1,0 +1,41 @@
+/**
+ * 跨平台字符/字节小工具。
+ *
+ * 这些函数存在的唯一原因：UTS 编译到 Kotlin 后，部分 JS 惯用法不可用或类型不同。
+ *   - String.charCodeAt 在 Kotlin 返回 Number?（越界为 null），声明成 number 会编译失败
+ *   - String.fromCodePoint 在 Kotlin 没有对应实现
+ *   - Uint8Array.set / subarray 组合在 Kotlin 后端不存在
+ * 集中到这里，业务代码只调用名字看得懂的函数，两端行为一致。
+ */
+
+/** 取字符编码；越界返回 0（JS 里是 NaN，但本项目所有调用点都先判过长度）。 */
+export function charCode(text: string, index: number): number {
+  const code = text.charCodeAt(index)
+  return code == null ? 0 : code
+}
+
+/**
+ * 把码点转成字符串。
+ * 0xFFFF 以内直接一个 char；之外按 UTF-16 代理对拆成两个 char。
+ * 不用 String.fromCodePoint：Kotlin 后端没有这个静态方法。
+ */
+export function fromCodePoint(code: number): string {
+  if (code <= 0xffff) {
+    return String.fromCharCode(code)
+  }
+  const v: number = code - 0x10000
+  const high: number = 0xd800 + (v >> 10)
+  const low: number = 0xdc00 + (v & 0x3ff)
+  return String.fromCharCode(high) + String.fromCharCode(low)
+}
+
+/**
+ * 把 src 的 [srcStart, srcStart + count) 复制到 dst 的 dstStart 起始位置。
+ * 替代 `dst.set(src.subarray(a, b), offset)`：Kotlin 后端没有这组方法。
+ */
+export function copyRange(dst: Uint8Array, dstStart: number, src: Uint8Array,
+                          srcStart: number, count: number): void {
+  for (let i: number = 0; i < count; i++) {
+    dst[dstStart + i] = src[srcStart + i]
+  }
+}

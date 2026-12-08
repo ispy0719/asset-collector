@@ -2,22 +2,48 @@ import type { ExportPackage } from './export-package.uts'
 
 export const CANCEL_PREFIX: string = 'SHARE_CANCELLED:'
 
-export interface FileGateway {
+/**
+ * 网关用 type 而不是 interface：UTS 的对象字面量只能赋给「构造类型」，
+ * 返回 `return { ... }` 时目标是 interface 会报 UTS110111163。
+ * 三个网关在 platform/uni-adapters.uts 里都是对象字面量实现。
+ */
+export type FileGateway = {
   write(path: string, data: Uint8Array): Promise<void>
   read(path: string): Promise<Uint8Array>
   exists(path: string): Promise<boolean>
   remove(path: string): Promise<void>
   /** 创建目录。recursive=true 时上层不存在也会一起建；已存在时多数平台返回失败。 */
   mkdir(path: string): Promise<void>
+  /**
+   * 复制文件。用来把「选择文件」返回的临时路径搬进自己的沙箱再读：
+   * Android 上 chooseFile 给的可能是 content:// 或别的应用私有的临时路径，
+   * 直接 read 会失败，先 copy 一份到 USER_DATA_PATH 下最稳。
+   */
+  copy(from: string, to: string): Promise<void>
 }
 
-export interface ShareGateway {
+/**
+ * 发送通道：不再假设「系统分享面板里一定有微信」。
+ *
+ * 实测：鸿蒙系统按 UTD / MIME 过滤可接收应用，微信（鸿蒙版）没有注册
+ * 接收 zip / 通用文件类型的系统分享，所以 type:'file' 的面板里只有
+ * 「微信输入法」等应用，没有微信。`uni.shareWithSystem` 也没有任何
+ * 指定目标应用包名的参数，改参数无解，必须提供多条不依赖该假设的通道。
+ */
+export type ShareGateway = {
+  /** 系统分享文件（安卓 / 部分鸿蒙上微信会出现）。 */
   shareFile(path: string, title: string): Promise<void>
+  /** 系统分享文字说明（微信基本一定出现在文本分享面板里）。 */
+  shareText(text: string, title: string): Promise<void>
+  /** 用系统「打开文档」转发 / 保存到手机（右上角菜单）。 */
+  openWithSystem(path: string): Promise<void>
+  /** 把 ZIP 完整路径复制到剪贴板，供文件管理器 / 微信文件选择器定位。 */
+  copyPath(path: string): Promise<void>
 }
 
 export type PickSource = 'camera' | 'album'
 
-export interface CameraGateway {
+export type CameraGateway = {
   /** 拍照只可能拿到 1 张；相册可以多选，count 是希望的上限。 */
   pick(source: PickSource, count: number): Promise<string[]>
 }
@@ -43,9 +69,13 @@ export async function ensureDir(files: FileGateway, dir: string): Promise<void> 
   }
 }
 
-/** 用户在选择器里取消不是错误，不该弹「拍照失败」。 */
-export function isPickCancelled(error: unknown): boolean {
-  if (error === null || error === undefined) {
+/** 用户在选择器里取消不是错误，不该弹「拍照失败」。
+ *
+ * 形参类型必须写 any，不能写 unknown：UTS 把 unknown 直译成 Kotlin 的星投影 `*`，
+ * 而 `fun f(x: *)` 是非法 Kotlin，编译期直接报 "Type expected / Incomplete code"。
+ */
+export function isPickCancelled(error: any): boolean {
+  if (error == null) {
     return false
   }
   return error.toString().toLowerCase().indexOf('cancel') >= 0
@@ -61,9 +91,10 @@ function joinPath(baseDir: string, name: string): string {
   return baseDir + '/' + name
 }
 
-/** 用户取消分享是可恢复的：ZIP 已经落盘，重新导出或重新分享即可。 */
-export function isShareCancelled(error: unknown): boolean {
-  if (error === null || error === undefined) {
+/** 用户取消分享是可恢复的：ZIP 已经落盘，重新导出或重新分享即可。
+ *  形参同理用 any（unknown 会被译成非法的 Kotlin `*`）。 */
+export function isShareCancelled(error: any): boolean {
+  if (error == null) {
     return false
   }
   const text: string = error.toString()
@@ -71,8 +102,42 @@ export function isShareCancelled(error: unknown): boolean {
 }
 
 /**
- * 先把所有 ZIP 写进沙箱，再逐个交给系统分享面板。
- * 之所以先全部写完，是因为分享失败或用户取消时，ZIP 仍然留在手机上可以重发。
+ * 只把所有 ZIP 写进沙箱并返回完整路径，不在这里发起分享。
+ * 发送方式由页面弹给用户选，核心逻辑保持与平台解耦、可单测。
+ * 之所以先全部写完，是因为任何发送通道失败时 ZIP 仍然留在手机上。
+ */
+export async function exportPackages(
+  pkgs: ExportPackage[],
+  files: FileGateway,
+  baseDir: string
+): Promise<string[]> {
+  if (pkgs.length === 0) {
+    throw new Error('没有可导出的采集数据，导出包为空')
+  }
+  const paths: string[] = []
+  for (let i: number = 0; i < pkgs.length; i++) {
+    const pkg: ExportPackage = pkgs[i]
+    let path: string = joinPath(baseDir, pkg.zipName)
+    // 文件名只到秒。同一秒里连点两次导出会算出同名文件，后写的直接盖掉前一个包，
+    // 用户以为两个包都在。已存在就往后加序号，宁可多一个文件也别静默覆盖。
+    let counter: number = 2
+    while (await files.exists(path)) {
+      const dot: number = pkg.zipName.lastIndexOf('.')
+      const stem: string = dot >= 0 ? pkg.zipName.substring(0, dot) : pkg.zipName
+      const suffix: string = dot >= 0 ? pkg.zipName.substring(dot) : ''
+      path = joinPath(baseDir, stem + '_' + counter.toString() + suffix)
+      counter += 1
+    }
+    await files.write(path, pkg.zipBytes)
+    paths.push(path)
+  }
+  return paths
+}
+
+/**
+ * 兼容旧调用：写完 ZIP 后按「文件分享」逐个发送。
+ * 新首页不再使用（改用 exportPackages + 用户自选通道），保留给既有测试
+ * 与可能的旧调用点，行为与修复前一致。
  */
 export async function exportAndShare(
   pkgs: ExportPackage[],
@@ -80,18 +145,7 @@ export async function exportAndShare(
   share: ShareGateway,
   baseDir: string
 ): Promise<string[]> {
-  if (pkgs.length === 0) {
-    throw new Error('没有可导出的采集数据，导出包为空')
-  }
-
-  const paths: string[] = []
-  for (let i: number = 0; i < pkgs.length; i++) {
-    const pkg: ExportPackage = pkgs[i]
-    const path: string = joinPath(baseDir, pkg.zipName)
-    await files.write(path, pkg.zipBytes)
-    paths.push(path)
-  }
-
+  const paths: string[] = await exportPackages(pkgs, files, baseDir)
   for (let i: number = 0; i < paths.length; i++) {
     try {
       await share.shareFile(paths[i], '资产采集离线包')
@@ -100,10 +154,9 @@ export async function exportAndShare(
       if (isShareCancelled(error)) {
         throw new Error(CANCEL_PREFIX + ' 用户取消分享；ZIP 已保存在手机中，可重新分享')
       }
-      const message: string = error === null || error === undefined ? '未知原因' : error.toString()
+      const message: string = error == null ? '未知原因' : error.toString()
       throw new Error('分享失败：' + message + '；ZIP 已保存在手机中，可重新分享')
     }
   }
-
   return paths
 }

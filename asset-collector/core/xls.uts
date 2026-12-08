@@ -8,6 +8,7 @@ import {
   normalizeNewlines,
   numberToText
 } from './text.uts'
+import { copyRange } from './chars.uts'
 
 /**
  * 老式 .xls（Excel 97–2003）解析：OLE2 复合文档 + BIFF8 记录流。
@@ -272,7 +273,7 @@ function readChainBytes(
       break
     }
     const count: number = Math.min(sectorSize, size - written)
-    out.set(bytes.subarray(base, base + count), written)
+    copyRange(out, written, bytes, base, count)
     written += count
   }
   if (written < size) {
@@ -318,7 +319,7 @@ export function readOleStream(bytes: Uint8Array, name: string): Uint8Array | nul
       break
     }
     const count: number = Math.min(ole.miniSize, target.size - written)
-    out.set(ole.miniStream.subarray(base, base + count), written)
+    copyRange(out, written, ole.miniStream, base, count)
     written += count
     if (current >= ole.miniFat.length) {
       break

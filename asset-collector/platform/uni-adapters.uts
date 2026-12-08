@@ -4,10 +4,21 @@ import type { CameraGateway, FileGateway, PickSource, ShareGateway } from '../co
 /**
  * uni-app x 平台适配层：把 uni API 的 callback 风格包成 Promise。
  * 这一层是唯一与平台耦合的代码，核心逻辑（core/）不直接调用 uni.*。
- * 首次在 HBuilderX 打开工程时，需要按当前 SDK 版本核对 getFileSystemManager / shareWithSystem 的签名。
+ *
+ * 两个必须遵守的写法约束（都是 Kotlin 后端编译失败后定位出来的）：
+ *
+ * 1) 对象字面量里必须用「箭头函数属性」而不是「对象方法简写」。
+ *    写成 `write(path, data) { ... }` 时 UTS 只生成 UTSJSONObject，返回类型
+ *    对不上 FileGateway；写成 `write: (path, data) => ...` 才能生成
+ *    FileGateway(...) 构造调用。
+ *
+ * 2) 回调形参不要写自定义类型注解，交给 UTS 按 uni 的 d.ts 推断。
+ *    uni 期望的是 IFileSystemManagerFail / IShareWithSystemFail 这类类型，
+ *    自己在 uni-callbacks.uts 里另起的 UniFail 在 Kotlin 侧是另一个类，
+ *    会报 "actual type is 'Function1<UniFail, Unit>', but
+ *    'Function1<IFileSystemManagerFail, Unit>' was expected"。
+ *    推断出来的类型都有 errMsg / errCode，所以通用错误处理只接收这两个基础类型。
  */
-
-type UniFail = { errMsg?: string; errCode?: number }
 
 /**
  * 系统分享被用户取消时的错误码（uni-app x 官方错误码表）。
@@ -15,35 +26,57 @@ type UniFail = { errMsg?: string; errCode?: number }
  */
 const SHARE_CANCELLED_CODE: number = 1310600
 
-function toError(fail: UniFail): Error {
-  return new Error(fail.errMsg === undefined ? '平台接口失败' : fail.errMsg)
+function toError(message: string | null, code: number): Error {
+  if (message != null && message.length > 0) {
+    return new Error(message)
+  }
+  return new Error('平台接口失败（错误码 ' + code.toString() + '）')
+}
+
+function shareFail(message: string | null, code: number, reject: (error: Error) => void): void {
+  // ArkTS 下缺键可能给 null，errCode 失配时再看 errMsg 里有没有 cancel / 取消，
+  // 否则「用户取消分享」会被当成真实失败，弹「发送失败」。
+  const text: string = message == null ? '' : message
+  const cancelled: boolean = code === SHARE_CANCELLED_CODE ||
+    text.toLowerCase().indexOf('cancel') >= 0 || text.indexOf('取消') >= 0
+  if (cancelled) {
+    reject(new Error(CANCEL_PREFIX + '用户取消分享'))
+    return
+  }
+  reject(toError(message, code))
 }
 
 export function createFileGateway(): FileGateway {
   const fs = uni.getFileSystemManager()
-  return {
-    write(path: string, data: Uint8Array): Promise<void> {
+  // 先赋给带类型标注的常量再 return：直接 `return { ... }` 时 UTS 不把返回类型
+  // 当作对象字面量的上下文类型，只生成 UTSJSONObject，Kotlin 侧报
+  // "Return type mismatch: expected 'FileGateway', actual 'UTSJSONObject'"。
+  const gateway: FileGateway = {
+    write: (path: string, data: Uint8Array): Promise<void> => {
       return new Promise<void>((resolve, reject) => {
         fs.writeFile({
           filePath: path,
           data: data.buffer as ArrayBuffer,
           success: () => resolve(),
-          fail: (fail: UniFail) => reject(toError(fail))
+          fail: (fail) => reject(toError(fail.errMsg, fail.errCode))
         })
       })
     },
-    read(path: string): Promise<Uint8Array> {
+    read: (path: string): Promise<Uint8Array> => {
       return new Promise<Uint8Array>((resolve, reject) => {
         fs.readFile({
           filePath: path,
           // 不传 encoding 时返回 ArrayBuffer（Android 4.31+ / iOS 4.61+）；
           // 官方类型声明是 string | ArrayBuffer，这里按二进制读取后转成字节数组。
-          success: (res: { data: string | ArrayBuffer }) => resolve(new Uint8Array(res.data as ArrayBuffer)),
-          fail: (fail: UniFail) => reject(toError(fail))
+          // res.data 在类型声明里是 string | ArrayBuffer；不传 encoding 时运行时
+          // 一定是 ArrayBuffer，但 Kotlin 侧拿到的是 Any，必须先断言再构造
+          // （否则 Uint8Array(...) 的四个重载都不匹配）。
+          success: (res) => resolve(new Uint8Array(res.data as ArrayBuffer)),
+          fail: (fail) => reject(toError(fail.errMsg, fail.errCode))
         })
       })
     },
-    exists(path: string): Promise<boolean> {
+    exists: (path: string): Promise<boolean> => {
       return new Promise<boolean>((resolve) => {
         fs.access({
           path,
@@ -52,61 +85,123 @@ export function createFileGateway(): FileGateway {
         })
       })
     },
-    remove(path: string): Promise<void> {
+    remove: (path: string): Promise<void> => {
       return new Promise<void>((resolve, reject) => {
         fs.unlink({
           filePath: path,
           success: () => resolve(),
-          fail: (fail: UniFail) => reject(toError(fail))
+          fail: (fail) => reject(toError(fail.errMsg, fail.errCode))
         })
       })
     },
-    mkdir(path: string): Promise<void> {
+    mkdir: (path: string): Promise<void> => {
       return new Promise<void>((resolve, reject) => {
         fs.mkdir({
           dirPath: path,
           // 递归建目录：沙箱根目录一定存在，但上层被清掉时也不会失败
           recursive: true,
           success: () => resolve(),
-          fail: (fail: UniFail) => reject(toError(fail))
+          fail: (fail) => reject(toError(fail.errMsg, fail.errCode))
+        })
+      })
+    },
+    copy: (from: string, to: string): Promise<void> => {
+      return new Promise<void>((resolve, reject) => {
+        fs.copyFile({
+          srcPath: from,
+          destPath: to,
+          success: () => resolve(),
+          fail: (fail) => reject(toError(fail.errMsg, fail.errCode))
         })
       })
     }
   }
+  return gateway
 }
 
+/**
+ * 多通道发送网关。
+ *
+ * 坑点记录：`uni.shareWithSystem({ type:'file' })` 是纯系统级分享，
+ * 既没有指定目标应用包名的参数，也由系统按共享类型过滤接收者。
+ * 鸿蒙上微信没有注册接收 zip 的分享类型，面板里只剩「微信输入法」，
+ * 用户以为「找不到微信」。所以除了 file 之外再提供 text / openDocument /
+ * 剪贴板三条不依赖微信注册文件分享的通道。
+ */
 export function createShareGateway(): ShareGateway {
-  return {
-    shareFile(path: string, title: string): Promise<void> {
+  // 同 createFileGateway：先落到带类型标注的常量，才能生成 ShareGateway(...) 构造调用。
+  const gateway: ShareGateway = {
+    shareFile: (path: string, title: string): Promise<void> => {
       return new Promise<void>((resolve, reject) => {
         uni.shareWithSystem({
           type: 'file',
           filePaths: [path],
           summary: title,
           success: () => resolve(),
-          fail: (fail: UniFail) => {
-            if (fail.errCode === SHARE_CANCELLED_CODE) {
-              reject(new Error(CANCEL_PREFIX + '用户取消分享'))
-              return
-            }
-            reject(toError(fail))
+          fail: (fail) => shareFail(fail.errMsg, fail.errCode, reject)
+        })
+      })
+    },
+    shareText: (text: string, title: string): Promise<void> => {
+      return new Promise<void>((resolve, reject) => {
+        uni.shareWithSystem({
+          type: 'text',
+          // 文本分享里微信一定会出现：把文件名和保存位置一起发出去，
+          // 用户在电脑端 / 手机端按路径去微信「文件」里选取 ZIP。
+          summary: title + '\n' + text,
+          success: () => resolve(),
+          fail: (fail) => shareFail(fail.errMsg, fail.errCode, reject)
+        })
+      })
+    },
+    openWithSystem: (path: string): Promise<void> => {
+      return new Promise<void>((resolve, reject) => {
+        uni.openDocument({
+          filePath: path,
+          // 不传 showMenu：该参数在 uni 的类型声明里只对小程序平台有效，
+          // App 端（Android / HarmonyOS）传了会报 "No parameter with name
+          // 'showMenu' found"。右上角菜单由系统文档查看器自行提供。
+          success: () => resolve(),
+          fail: (fail) => {
+            // openDocument 的 fileType 只保证 doc/xls/ppt/pdf 这类文档格式，
+            // ZIP 在鸿蒙上大概率打不开。打不开不等于通道不可用：退一步用系统
+            // 分享面板把文件递出去（至少能到「文件管理 / WPS / 邮件」），
+            // 仍然失败才把原始错误抛给界面。
+            uni.shareWithSystem({
+              type: 'file',
+              filePaths: [path],
+              summary: '资产采集离线包',
+              success: () => resolve(),
+              fail: (shareError) => shareFail(shareError.errMsg, shareError.errCode, reject)
+            })
           }
+        })
+      })
+    },
+    copyPath: (path: string): Promise<void> => {
+      return new Promise<void>((resolve, reject) => {
+        uni.setClipboardData({
+          data: path,
+          success: () => resolve(),
+          // 四个通道的失败判定必须一致：取消分享（1310600）不该弹「失败」。
+          fail: (fail) => shareFail(fail.errMsg, fail.errCode, reject)
         })
       })
     }
   }
+  return gateway
 }
 
 export function createCameraGateway(quality: 'normal' | 'high'): CameraGateway {
-  return {
-    pick(source: PickSource, count: number): Promise<string[]> {
+  const gateway: CameraGateway = {
+    pick: (source: PickSource, count: number): Promise<string[]> => {
       const wanted: number = source === 'camera' ? 1 : count
       return new Promise<string[]>((resolve, reject) => {
         uni.chooseImage({
           count: wanted,
           sourceType: [source],
           sizeType: quality === 'high' ? ['original'] : ['compressed'],
-          success: (res: { tempFilePaths: string[] }) => {
+          success: (res) => {
             if (res.tempFilePaths.length === 0) {
               reject(new Error('没有选到照片'))
               return
@@ -114,11 +209,12 @@ export function createCameraGateway(quality: 'normal' | 'high'): CameraGateway {
             // count 在部分平台只当建议值（鸿蒙相册一次可能返回更多），这里按上限截断
             resolve(res.tempFilePaths.slice(0, wanted))
           },
-          fail: (fail: UniFail) => reject(toError(fail))
+          fail: (fail) => reject(toError(fail.errMsg, fail.errCode))
         })
       })
     }
   }
+  return gateway
 }
 
 /** 应用沙箱根目录，所有采集数据都只写在这里。 */

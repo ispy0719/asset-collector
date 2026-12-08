@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { buildExportPackages } from '../asset-collector/core/export-package.uts'
 import type { PhotoFile } from '../asset-collector/core/export-package.uts'
 import type { AppState } from '../asset-collector/core/store.uts'
+import { CANONICAL_COLUMNS } from '../asset-collector/core/importer.uts'
 
 const NOW = '20261208_1200'
 
@@ -36,7 +37,8 @@ function stateWith(rows: number, photos = rows): AppState {
     records,
     changes: [],
     settings: { collectorId: 'A', photoQuality: 'normal', continuousScan: false },
-    archivedAt: null
+    archivedAt: null,
+    columns: CANONICAL_COLUMNS
   }
 }
 

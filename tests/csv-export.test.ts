@@ -6,7 +6,8 @@ import {
   buildRelationsCsv,
   buildUpdatedCsv
 } from '../asset-collector/core/csv-export.uts'
-import { REQUIRED_COLUMNS } from '../asset-collector/core/importer.uts'
+import { CANONICAL_COLUMNS } from '../asset-collector/core/importer.uts'
+import { CANONICAL_COLUMNS, KNOWN_COLUMNS } from '../asset-collector/core/importer.uts'
 import type { AppState } from '../asset-collector/core/store.uts'
 
 const state: AppState = {
@@ -46,7 +47,8 @@ const state: AppState = {
     }
   ],
   settings: { collectorId: 'A', photoQuality: 'normal', continuousScan: false },
-  archivedAt: null
+  archivedAt: null,
+  columns: CANONICAL_COLUMNS
 }
 
 function lines(csv: string): string[] {
@@ -60,7 +62,7 @@ describe('csv export basics', () => {
     expect(buildRelationsCsv(state).startsWith('\uFEFF')).toBe(true)
     expect(
       buildAnomaliesCsv(
-        { totalRows: 1, validCodes: 1, emptyCodes: 0, duplicateGroups: 0, anomalies: [], assets: [] },
+        { totalRows: 1, validCodes: 1, emptyCodes: 0, duplicateGroups: 0, anomalies: [], assets: [], columns: CANONICAL_COLUMNS },
         'A'
       ).startsWith('\uFEFF')
     ).toBe(true)
@@ -74,13 +76,26 @@ describe('csv export basics', () => {
 })
 
 describe('buildUpdatedCsv', () => {
-  it('writes the row number, the 22 columns and the collection columns', () => {
+  it('writes the row number, the real 22 columns and the collection columns', () => {
     const header = lines(buildUpdatedCsv(state))[0]
     expect(header).toBe(
       '导入行号,' +
-        REQUIRED_COLUMNS.join(',') +
+        CANONICAL_COLUMNS.join(',') +
         ',照片文件名,采集状态,采集时间,采集备注,人员代号'
     )
+  })
+
+  it('does not invent a 二维码 column for a 22-column source', () => {
+    const header = lines(buildUpdatedCsv(state))[0]
+    expect(header).not.toContain('二维码')
+    expect(header.split(',')[1]).toBe('归属')
+  })
+
+  it('keeps a real 二维码 column when the source has 23 columns', () => {
+    const legacy = { ...state, columns: KNOWN_COLUMNS }
+    const header = lines(buildUpdatedCsv(legacy))[0]
+    expect(header.split(',')).toContain('二维码')
+    expect(header.split(',')).toHaveLength(1 + 23 + 5)
   })
 
   it('keeps every asset row, including rows never collected', () => {
@@ -144,6 +159,7 @@ describe('buildAnomaliesCsv', () => {
         validCodes: 2,
         emptyCodes: 1,
         duplicateGroups: 1,
+        columns: CANONICAL_COLUMNS,
         anomalies: [
           { importRow: 3, kind: 'empty_code', code: '', assetCode: 'ZC-002', detail: '财政编号为空，无法扫码匹配' },
           { importRow: 4, kind: 'duplicate_code', code: '3101010009', assetCode: 'ZC-003', detail: '财政编号重复' }

@@ -1,3 +1,5 @@
+import { charCode } from './chars.uts'
+
 export type ZipEntry = {
   name: string
   data: Uint8Array
@@ -6,8 +8,12 @@ export type ZipEntry = {
 let crcTable: number[] | null = null
 
 function getCrcTable(): number[] {
-  if (crcTable !== null) {
-    return crcTable
+  // 必须先落到局部变量再判空：Kotlin 拒绝对「可变全局属性」做 smart cast
+  // （""Smart cast to 'UTSArray<Number>' is impossible, because 'crcTable' is a
+  // mutable property that could be mutated concurrently"）。局部 val 才能收窄。
+  const cached: number[] | null = crcTable
+  if (cached != null) {
+    return cached
   }
   const table: number[] = []
   for (let n: number = 0; n < 256; n++) {
@@ -43,10 +49,10 @@ export function utf8Encode(text: string): Uint8Array {
   const bytes: number[] = []
   let i: number = 0
   while (i < text.length) {
-    let code: number = text.charCodeAt(i)
+    let code: number = charCode(text, i)
     i += 1
     if (code >= 0xd800 && code <= 0xdbff && i < text.length) {
-      const low: number = text.charCodeAt(i)
+      const low: number = charCode(text, i)
       if (low >= 0xdc00 && low <= 0xdfff) {
         code = ((code - 0xd800) * 0x400) + (low - 0xdc00) + 0x10000
         i += 1

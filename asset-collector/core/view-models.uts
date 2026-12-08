@@ -1,7 +1,9 @@
 import type { AppState, CollectionRecord, FieldChange } from './store.uts'
 import type { ImportedAsset } from './importer.uts'
 import type { MatchResult } from './matcher.uts'
-import { ALL_FIELDS, EDITABLE_FIELDS } from './fields.uts'
+import { EDITABLE_FIELDS } from './fields.uts'
+import { CANONICAL_COLUMNS } from './importer.uts'
+import { textOrEmpty } from './text.uts'
 
 export type HomeSummary = {
   collectorId: string
@@ -77,17 +79,29 @@ export function buildPhotoTiles(
 
 const MULTILINE_FIELDS: string[] = ['规格型号', '备注', '待报']
 
-/** 详情页按 A–V 的固定顺序渲染，只读/可编辑由字段规则决定。 */
-export function buildFieldRows(asset: ImportedAsset): FieldRow[] {
+/**
+ * 详情页按「本次导入文件的真实表头」渲染，不再写死 A–V 22 列。
+ * 源表没有的列（例如旧模板的「二维码」）不会出现空输入框；
+ * 源表多出来的自定义列按只读展示，避免被误改。
+ * columns 省略时（老状态 / 单测）退回标准列顺序。
+ */
+export function buildFieldRows(asset: ImportedAsset, columns?: string[]): FieldRow[] {
+  // 回退用 CANONICAL_COLUMNS（真实 A–V 顺序），不用 ALL_FIELDS：
+  // ALL_FIELDS 是「13 只读 + 9 可编辑」的分组顺序，只在首尾与 A–V 巧合一致，
+  // 中间列会排错，单测只断言首尾时看不出来。
+  const names: string[] = columns == null ? CANONICAL_COLUMNS : columns
   const rows: FieldRow[] = []
-  for (let i: number = 0; i < ALL_FIELDS.length; i++) {
-    const name: string = ALL_FIELDS[i]
+  for (let i: number = 0; i < names.length; i++) {
+    const name: string = names[i]
+    if (name.length === 0) {
+      continue
+    }
     rows.push({
       name,
       value: fieldOf(asset, name),
       editable: EDITABLE_FIELDS.indexOf(name) >= 0,
       multiline: MULTILINE_FIELDS.indexOf(name) >= 0
-    })
+    } as FieldRow)
   }
   return rows
 }
@@ -153,8 +167,10 @@ export function buildHomeSummary(state: AppState, today: string): HomeSummary {
 }
 
 function fieldOf(asset: ImportedAsset, name: string): string {
-  const value: string | undefined = asset.fields[name]
-  return value === undefined ? '' : value
+  // 取值兜底统一走 textOrEmpty：Kotlin 对索引表达式不做 smart cast，
+  // 自己写三目一旦被挪进别的表达式就又编译不过。
+  const value: string | null = asset.fields[name]
+  return textOrEmpty(value)
 }
 
 /** 重复财政编号的候选行：把能区分资产的关键列带出来，交给现场选。 */

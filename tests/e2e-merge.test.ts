@@ -8,10 +8,11 @@ import type { CsvTable } from '../asset-collector/core/types.uts'
 import { buildImport } from '../asset-collector/core/importer.uts'
 import type { ImportedAsset, ImportSummary } from '../asset-collector/core/importer.uts'
 import { buildExportPackages } from '../asset-collector/core/export-package.uts'
+import { buildUpdatedCsv } from '../asset-collector/core/csv-export.uts'
 import type { PhotoFile } from '../asset-collector/core/export-package.uts'
 import { nextPhotoName } from '../asset-collector/core/photos.uts'
 import { commitEdits } from '../asset-collector/core/fields.uts'
-import { addPhoto, createEmptyState, replaceAssetFields, setCollectorId } from '../asset-collector/core/store.uts'
+import { addPhoto, createEmptyState, replaceAssetFields, setCollectorId, setColumns } from '../asset-collector/core/store.uts'
 import type { AppState } from '../asset-collector/core/store.uts'
 
 /**
@@ -25,10 +26,13 @@ import type { AppState } from '../asset-collector/core/store.uts'
  *    干净检出就能跑，断言按文件实际行数推算，写死数字只留给真实台账那套。
  * 2. 真实台账 `out/import/资产清单_导入.csv`——由 make_import_csv.py 产出，未生成时整组跳过，
  *    保留原来的 1616 行 / 1613 条漏采数字，防止真实数据回归。
+ * 3. 22 列无二维码原始台账 `tests/fixtures/assets-source-22col.csv`——恒跑，
+ *    钉住用户「原始文件必须支持上传」这个 bug，验证合并也按真实表头输出。
  */
 const ROOT = resolve(__dirname, '..')
 const MERGE = join(ROOT, 'tools', 'merge_offline.py')
 const FIXTURE_CSV = join(ROOT, 'tests', 'fixtures', 'assets-source.csv')
+const FIXTURE_22_CSV = join(ROOT, 'tests', 'fixtures', 'assets-source-22col.csv')
 const REAL_CSV = join(ROOT, 'out', 'import', '资产清单_导入.csv')
 const realAvailable = existsSync(REAL_CSV)
 
@@ -42,6 +46,8 @@ type Scenario = {
   stdout: string
   finalRows: CsvTable
   byRow: Map<number, Record<string, string>>
+  /** App 端「资产清单_更新.csv」的原文，用来钉住「导出表头 = 真实表头」。 */
+  updatedCsv: string
 }
 
 const workDirs: string[] = []
@@ -88,6 +94,9 @@ function runScenario(baselinePath: string): Scenario {
 
   let state: AppState = createEmptyState()
   state.assets = summary.assets
+  // 必须显式带上真实表头：漏掉这一步 state.columns 会停在 22 列默认值，
+  // 23 列的用例实际上跑的是 22 列 state，导出退回写死也不会有测试发现。
+  state = setColumns(state, summary.columns)
   state = setCollectorId(state, 'A')
   for (let i = 0; i < sample.length; i++) {
     state = addPhoto(state, sample[i].importRow, {
@@ -119,13 +128,14 @@ function runScenario(baselinePath: string): Scenario {
     encoding: 'utf8'
   })
 
+  const updatedCsv = buildUpdatedCsv(state)
   const finalRows = parseCsv(readFileSync(join(outDir, '资产清单_最终.csv'), 'utf8'))
   const byRow = new Map<number, Record<string, string>>()
   for (const row of finalRows.rows) {
     byRow.set(Number(row[0]), Object.fromEntries(finalRows.headers.map((h, i) => [h, row[i] ?? ''])))
   }
 
-  return { table, summary, sample, photos, target, outDir, stdout, finalRows, byRow }
+  return { table, summary, sample, photos, target, outDir, stdout, finalRows, byRow, updatedCsv }
 }
 
 /**
@@ -147,13 +157,30 @@ function chainSuite(name: string, baselinePath: string, skip: boolean, pin?: { r
       expect(s.stdout).toContain('冲突 0 条')
     })
 
-    it('最终清单保持 23 列资产字段并追加采集字段', () => {
-      expect(s.finalRows.headers.slice(0, 24)).toEqual(['导入行号', ...s.table.headers])
+    it('最终清单保持源表真实表头并追加采集字段', () => {
+      expect(s.finalRows.headers.slice(0, s.table.headers.length + 1)).toEqual(['导入行号', ...s.table.headers])
       expect(s.finalRows.headers).toContain('照片文件名')
       expect(s.finalRows.headers).toContain('采集状态')
       expect(s.finalRows.headers).toContain('人员代号')
       expect(s.finalRows.rows.length).toBe(s.table.rows.length)
       if (pin) expect(s.finalRows.rows.length).toBe(pin.rows)
+    })
+
+    it('App 导出的「资产清单_更新.csv」表头就是源表真实表头', () => {
+      const header = s.updatedCsv.replace(/^\uFEFF/, '').split('\r\n')[0].split(',')
+      expect(header).toEqual([
+        '导入行号',
+        ...s.summary.columns,
+        '照片文件名',
+        '采集状态',
+        '采集时间',
+        '采集备注',
+        '人员代号'
+      ])
+      // 源表没有「二维码」时绝不能凭空补列，否则回写原表会整行错位
+      if (!s.table.headers.includes('二维码')) {
+        expect(header).not.toContain('二维码')
+      }
     })
 
     it('已采集行数与照片对得上', () => {
@@ -187,5 +214,6 @@ function chainSuite(name: string, baselinePath: string, skip: boolean, pin?: { r
   })
 }
 
-chainSuite('导出包到合并的端到端演练（合成基线）', FIXTURE_CSV, false)
+chainSuite('导出包到合并的端到端演练（合成基线 23 列）', FIXTURE_CSV, false)
+chainSuite('导出包到合并的端到端演练（22 列无二维码原始台账）', FIXTURE_22_CSV, false)
 chainSuite('导出包到合并的端到端演练（真实台账 1616 行）', REAL_CSV, !realAvailable, { rows: 1616, missing: 1613 })

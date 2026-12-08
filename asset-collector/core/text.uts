@@ -124,6 +124,21 @@ export const BUILTIN_DATE_FORMATS: number[] = [
 /** 内置格式里带时间部分的 id。 */
 export const BUILTIN_TIME_FORMATS: number[] = [18, 19, 20, 21, 22, 45, 46, 47]
 
+/**
+ * 取值兜底：Record 下标、Map.get 在 Kotlin 后端返回的都是可空类型，
+ * 直接赋给 string 会编译失败（"actual type is 'String?', but 'String' was expected"）。
+ *
+ * 不能写成调用点上的 `x == null ? '' : x`——Kotlin 不会对「索引表达式」做 smart cast，
+ * 三目里的 else 分支仍然是 String?，照样报类型不匹配。收口到一个函数里，
+ * 形参是稳定的 val，`if (value == null) return ''` 之后就能 smart cast。
+ */
+export function textOrEmpty(value: string | null): string {
+  if (value == null) {
+    return ''
+  }
+  return value
+}
+
 /** 数字转文本：整数不带小数点，浮点按 Excel 习惯保留最多 15 位有效数字。 */
 export function numberToText(value: number): string {
   if (!isFinite(value)) {
@@ -134,6 +149,7 @@ export function numberToText(value: number): string {
   }
   // xls 里的数字是二进制 double，直接 toString 会露出 0.30000000000000004 这种尾巴；
   // Excel 自己最多显示 15 位有效数字，这里对齐它。
-  const precise: number = Number(value.toPrecision(15))
+  // 用 parseFloat 而不是 Number()：Kotlin 后端把 Number() 当抽象类构造，编译不过。
+  const precise: number = parseFloat(value.toPrecision(15))
   return precise.toString()
 }

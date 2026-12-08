@@ -3,6 +3,42 @@ import { collectorIdError } from './store.uts'
 
 export type RecordFilter = 'all' | 'collected' | 'missing' | 'changed'
 
+/**
+ * 记录页的筛选标签。
+ *
+ * 必须写成命名类型：直接把 `[{ key: 'all', label: '全部' }, ...]` 放进 data()
+ * 时，UTS 推断成对象字面量数组，生成 Kotlin 的 `UTSArray<UTSJSONObject>`，
+ * 模板里 `tab.key` / `tab.label` 就报 Unresolved reference。
+ */
+export type FilterTab = {
+  key: RecordFilter
+  label: string
+}
+
+/** 筛选标签的固定顺序，模板与 setFilter 共用。 */
+export const FILTER_TABS: FilterTab[] = [
+  { key: 'all', label: '全部' },
+  { key: 'collected', label: '已采集' },
+  { key: 'missing', label: '未采集' },
+  { key: 'changed', label: '有改动' }
+]
+
+/**
+ * 复制一份筛选标签。
+ *
+ * 页面的 data() 里只能写 `[] as FilterTab[]`——直接写 FILTER_TABS（或裸的
+ * 对象字面量数组）时，Kotlin 侧页面属性会被声明成 `Any?` / `UTSArray<UTSJSONObject>`，
+ * 模板里的 tab.key / tab.label 就报 Unresolved reference。所以初始化成空数组，
+ * 在 onLoad 里用这个函数填上，类型才固定为 UTSArray<FilterTab>。
+ */
+export function buildFilterTabs(): FilterTab[] {
+  const tabs: FilterTab[] = []
+  for (let i: number = 0; i < FILTER_TABS.length; i++) {
+    tabs.push(FILTER_TABS[i])
+  }
+  return tabs
+}
+
 /** 记录页筛选：已采集看照片，未采集看零照片，变更看字段修改次数。 */
 export function filterRecords(rows: RecordRow[], filter: RecordFilter): RecordRow[] {
   if (filter === 'all') {
