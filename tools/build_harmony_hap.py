@@ -32,6 +32,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -184,11 +185,87 @@ def patch_config(work: Path, manifest: dict, args: argparse.Namespace) -> None:
 
 
 def install_deps(work: Path) -> None:
+    """ohpm install。这一步要联网拉元数据，实测会偶发失败（重跑同一条命令就过），
+    所以失败后重试一次，别让网络抖动把整条构建打断。"""
     ohpm = DEVECO / "tools" / "ohpm" / "bin" / "ohpm.bat"
-    proc = run([str(ohpm), "install", "--all"], cwd=work, timeout=600)
-    if proc.returncode != 0:
-        raise SystemExit("ohpm install 失败：\n" + (proc.stderr or proc.stdout)[-1500:])
-    print("  [4/5] 依赖安装完成")
+    log = ""
+    for attempt in (1, 2):
+        proc = run([str(ohpm), "install", "--all"], cwd=work, timeout=600)
+        log = (proc.stdout or "") + (proc.stderr or "")
+        if proc.returncode == 0:
+            print("  [4/5] 依赖安装完成" + ("（重试后成功）" if attempt > 1 else ""))
+            return
+        if attempt == 1:
+            print("  [!] ohpm install 失败，重试一次")
+    raise SystemExit("ohpm install 失败：\n" + log[-1500:])
+
+
+def profile_bundle(profile: Path) -> str:
+    """读出调试 profile 里绑定的 bundleName。
+
+    HarmonyOS 的调试 profile 是把包名和设备 UDID 写死在里面的，包名对不上就装不进去，
+    所以签名前必须先知道 profile 认的是哪个包名，不能想当然用 --bundle。
+    """
+    tool = DEVECO / "sdk/default/openharmony/toolchains/lib/hap-sign-tool.jar"
+    java = DEVECO / "jbr/bin/java.exe"
+    require(tool, "hap-sign-tool.jar")
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        out = tmp_path / "profile.json"
+        proc = run([str(java), "-jar", str(tool), "verify-profile",
+                    "-inFile", str(profile), "-outFile", str(out)], cwd=tmp_path, timeout=120)
+        if not out.exists():
+            raise SystemExit("profile 解析失败：\n" + (proc.stdout or proc.stderr or "")[-1200:])
+        content = json.loads(out.read_text(encoding="utf-8"))["content"]
+    info = content.get("bundle-info") or {}
+    return str(info.get("bundle-name", ""))
+
+
+def apply_signing(work: Path, sign_config: Path) -> str:
+    """把 DevEco 生成的签名配置写进工程，返回 profile 绑定的包名。
+
+    密码是 DevEco 自己加密过的串（0000001B… 前缀），原样搬过去即可——hvigor 认得，
+    所以这条路不需要知道 p12 的明文口令，也不用把口令落到仓库里。
+    """
+    data = json.loads(sign_config.read_text(encoding="utf-8"))
+    configs = data.get("signingConfigs") or []
+    if not configs:
+        raise SystemExit(f"签名配置里没有 signingConfigs：{sign_config}")
+    first = configs[0]
+    material = first.get("material") or {}
+    for key in ("certpath", "profile", "storeFile"):
+        path = material.get(key)
+        if not path or not Path(path).exists():
+            raise SystemExit(f"签名材料缺失（{key}）：{path}")
+
+    signed_bundle = profile_bundle(Path(material["profile"]))
+
+    def posix(raw: str) -> str:
+        """JSON 里塞 Windows 反斜杠路径既要转义、又会被 re 当转义符，统一成正斜杠最省事。"""
+        return str(raw).replace("\\", "/")
+
+    entry = (
+        '    {\n'
+        f'      "name": "{first.get("name", "default")}",\n'
+        f'      "type": "{first.get("type", "HarmonyOS")}",\n'
+        '      "material": {\n'
+        f'        "certpath": "{posix(material["certpath"])}",\n'
+        f'        "keyAlias": "{material.get("keyAlias", "")}",\n'
+        f'        "keyPassword": "{material.get("keyPassword", "")}",\n'
+        f'        "profile": "{posix(material["profile"])}",\n'
+        f'        "signAlg": "{material.get("signAlg", "SHA256withECDSA")}",\n'
+        f'        "storeFile": "{posix(material["storeFile"])}",\n'
+        f'        "storePassword": "{material.get("storePassword", "")}"\n'
+        '      }\n'
+        '    }'
+    )
+    bp = work / "build-profile.json5"
+    s = bp.read_text(encoding="utf-8")
+    # 替换串里有反斜杠时不能直接当 re.sub 的 repl，用 lambda 交给原样插入
+    s = re.sub(r'"signingConfigs":\s*\[\s*\]',
+               lambda _m: '"signingConfigs": [\n' + entry + '\n  ]', s, count=1)
+    bp.write_text(s, encoding="utf-8")
+    return signed_bundle
 
 
 def build_hap(work: Path) -> Path:
@@ -209,7 +286,9 @@ def build_hap(work: Path) -> Path:
     if "BUILD SUCCESSFUL" not in log:
         errors = [l for l in log.splitlines() if "ERROR" in l]
         raise SystemExit("hvigor 构建失败：\n" + "\n".join(errors[:15]) + f"\n完整日志: {work / 'hvigor-build.log'}")
-    hap = work / "entry/build/default/outputs/default/entry-default-unsigned.hap"
+    hap = work / "entry/build/default/outputs/default/entry-default-signed.hap"
+    if not hap.exists():
+        hap = work / "entry/build/default/outputs/default/entry-default-unsigned.hap"
     require(hap, "HAP 产物")
     return hap
 
@@ -222,6 +301,8 @@ def main() -> int:
     ap.add_argument("--target-sdk", default="6.0.0(20)")
     ap.add_argument("--work", default=str(ROOT / "out/harmony-build"))
     ap.add_argument("--keep-project", action="store_true", help="保留工程目录以便在 DevEco 里打开")
+    ap.add_argument("--sign", metavar="SIGN_CONFIG",
+                    help="DevEco 生成的 .sign/sign-config.json5，给了就出已签名 HAP")
     args = ap.parse_args()
 
     for path, what in ((UNI_CLI, "HBuilderX 编译插件"), (HBX_NODE, "HBuilderX 内置 node"),
@@ -235,16 +316,32 @@ def main() -> int:
     work = Path(args.work)
     prepare_project(work, manifest)
     patch_config(work, manifest, args)
+    if args.sign:
+        signed_bundle = apply_signing(work, Path(args.sign))
+        # 调试 profile 把包名写死了，签出来的包只能叫这个名，别的装不上
+        if signed_bundle and signed_bundle != args.bundle:
+            print(f"  [!] profile 绑定的是 {signed_bundle}，与 --bundle {args.bundle} 不同，按 profile 改包名")
+            app_json = work / "AppScope/app.json5"
+            s = app_json.read_text(encoding="utf-8")
+            app_json.write_text(
+                re.sub(r'"bundleName":\s*"[^"]*"', f'"bundleName": "{signed_bundle}"', s),
+                encoding="utf-8")
+            args.bundle = signed_bundle
     install_deps(work)
     hap = build_hap(work)
     print(f"  [5/5] HAP 产出 {hap.stat().st_size / 1048576:.1f} MB")
 
+    signed = hap.name.endswith("-signed.hap")
     out_dir = ROOT / "out/hap"
     out_dir.mkdir(parents=True, exist_ok=True)
-    final = out_dir / f"{args.app_name}-{manifest.get('versionName', '1.0.0')}-unsigned.hap"
+    suffix = "signed" if signed else "unsigned"
+    final = out_dir / f"{args.app_name}-{manifest.get('versionName', '1.0.0')}-{suffix}.hap"
     shutil.copy2(hap, final)
     print(f"\n完成: {final}")
-    print("注意：这是未签名 HAP，装真机前必须在 DevEco Studio 里配置签名（自动签名需要华为账号）。")
+    if signed:
+        print(f"签名包，包名 {args.bundle}；装真机：hdc install \"{final}\"")
+    else:
+        print("注意：这是未签名 HAP，装真机前必须在 DevEco Studio 里配置签名（自动签名需要华为账号）。")
     if not args.keep_project:
         rmrf(work)
     return 0

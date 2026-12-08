@@ -101,10 +101,13 @@ export function buildImport(table: CsvTable): ImportSummary {
       continue
     }
     validCodes += 1
-    const existing: number[] | undefined = codeRows.get(code)
-    if (existing === undefined) {
+    // ArkTS 运行时里 Map.get 取不到键返回的是 null，不是 undefined；
+    // 用 === undefined 判断会落空，接着对 null 调 push 就崩「Cannot read property push of null」。
+    // 先 has 再取，取到时必定是数组。
+    if (!codeRows.has(code)) {
       codeRows.set(code, [importRow])
     } else {
+      const existing: number[] = codeRows.get(code) as number[]
       existing.push(importRow)
     }
   }

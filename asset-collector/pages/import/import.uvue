@@ -105,16 +105,24 @@ function pickFile() {
 
 async function readFile(path: string): Promise<void> {
   busy.value = true
+  // 真机上报错只有一句 TypeError，看不出卡在哪一步，所以每步都留个标记
+  let step: string = '打开文件'
   try {
     const files = createFileGateway()
+    step = '读取文件'
     const bytes: Uint8Array = await files.read(path)
-    const built: ImportSummary = buildImport(parseCsv(utf8Decode(bytes)))
+    step = '解码文本（' + bytes.length.toString() + ' 字节）'
+    const text: string = utf8Decode(bytes)
+    step = '解析 CSV'
+    const table = parseCsv(text)
+    step = '校验清单'
+    const built: ImportSummary = buildImport(table)
     summary.value = built
     fileName.value = path.substring(path.lastIndexOf('/') + 1)
     errorText.value = ''
   } catch (error) {
     summary.value = null
-    errorText.value = error.toString()
+    errorText.value = step + ' 失败：' + error.toString()
   } finally {
     busy.value = false
   }

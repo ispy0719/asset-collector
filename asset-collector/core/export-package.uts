@@ -59,10 +59,11 @@ function summarize(assets: ImportedAsset[]): ImportSummary {
       continue
     }
     validCodes += 1
-    const bucket: ImportedAsset[] | undefined = codeCount.get(asset.code)
-    if (bucket === undefined) {
+    // 同 importer.uts：ArkTS 的 Map.get 未命中返回 null，必须用 has 判断
+    if (!codeCount.has(asset.code)) {
       codeCount.set(asset.code, [asset])
     } else {
+      const bucket: ImportedAsset[] = codeCount.get(asset.code) as ImportedAsset[]
       bucket.push(asset)
     }
   }
