@@ -1,0 +1,118 @@
+import type { CsvTable } from './types.uts'
+
+const BOM: string = '\uFEFF'
+
+/** 去掉文件开头的 BOM，其余字符原样保留。 */
+export function stripBom(text: string): string {
+  if (text.length > 0 && text.charCodeAt(0) === 0xfeff) {
+    return text.substring(1)
+  }
+  return text
+}
+
+/** 整行都是空字符串时视为空行。 */
+function isBlankRow(row: string[]): boolean {
+  for (let i: number = 0; i < row.length; i++) {
+    if (row[i] !== '') {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * 单遍状态机解析 RFC 4180 CSV。
+ * 支持：引号包裹、引号内逗号、引号内换行、双引号转义（""）、CRLF / LF / CR。
+ * 不 trim 单元格，不推断类型，不丢弃中间的空行之外的任何内容。
+ */
+export function parseCsv(text: string): CsvTable {
+  const src: string = stripBom(text)
+  const len: number = src.length
+  const allRows: string[][] = []
+  let row: string[] = []
+  let field: string = ''
+  let inQuotes: boolean = false
+  let i: number = 0
+
+  while (i < len) {
+    const ch: string = src.charAt(i)
+
+    if (inQuotes) {
+      if (ch === '"') {
+        if (i + 1 < len && src.charAt(i + 1) === '"') {
+          field += '"'
+          i += 2
+          continue
+        }
+        inQuotes = false
+        i += 1
+        continue
+      }
+      field += ch
+      i += 1
+      continue
+    }
+
+    if (ch === '"' && field.length === 0) {
+      inQuotes = true
+      i += 1
+      continue
+    }
+
+    if (ch === ',') {
+      row.push(field)
+      field = ''
+      i += 1
+      continue
+    }
+
+    if (ch === '\r') {
+      row.push(field)
+      field = ''
+      allRows.push(row)
+      row = []
+      if (i + 1 < len && src.charAt(i + 1) === '\n') {
+        i += 2
+      } else {
+        i += 1
+      }
+      continue
+    }
+
+    if (ch === '\n') {
+      row.push(field)
+      field = ''
+      allRows.push(row)
+      row = []
+      i += 1
+      continue
+    }
+
+    field += ch
+    i += 1
+  }
+
+  // 文件末尾没有换行时，最后一个字段仍属于一行数据。
+  if (field.length > 0 || row.length > 0) {
+    row.push(field)
+    allRows.push(row)
+  }
+
+  // 文件末尾的空行（Excel 和手工编辑很容易留下）不是数据行，去掉。
+  while (allRows.length > 0 && isBlankRow(allRows[allRows.length - 1])) {
+    allRows.pop()
+  }
+
+  if (allRows.length === 0) {
+    return { headers: [], rows: [] } as CsvTable
+  }
+
+  const headers: string[] = allRows[0]
+  const rows: string[][] = []
+  for (let r: number = 1; r < allRows.length; r++) {
+    rows.push(allRows[r])
+  }
+
+  const table: CsvTable = { headers, rows }
+  return table
+}

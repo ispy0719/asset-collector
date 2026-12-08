@@ -1,0 +1,8 @@
+/**
+ * 解析后的 CSV 表：headers 为表头，rows 为数据行（不含表头）。
+ * 单元格保持原始字符串，不做 trim、不做类型推断。
+ */
+export type CsvTable = {
+  headers: string[]
+  rows: string[][]
+}
