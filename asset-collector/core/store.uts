@@ -1,0 +1,206 @@
+import type { ImportedAsset } from './importer.uts'
+
+export const SCHEMA_VERSION: number = 1
+export const COLLECTOR_ID_MAX_LENGTH: number = 20
+
+export type FieldChange = {
+  importRow: number
+  field: string
+  before: string
+  after: string
+  changedAt: string
+  collectorId: string
+}
+
+export type PhotoRef = {
+  importRow: number
+  fileName: string
+  takenAt: string
+}
+
+export type CollectionRecord = {
+  importRow: number
+  status: '未采集' | '已采集'
+  photos: PhotoRef[]
+  collectedAt: string | null
+  remark: string
+}
+
+export type PhotoQuality = 'normal' | 'high'
+
+export type Settings = {
+  collectorId: string
+  photoQuality: PhotoQuality
+  continuousScan: boolean
+}
+
+export type AppState = {
+  schemaVersion: number
+  assets: ImportedAsset[]
+  records: CollectionRecord[]
+  changes: FieldChange[]
+  settings: Settings
+  archivedAt: string | null
+}
+
+/**
+ * 人员代号规则：1–20 个字符，只允许字母、数字、下划线和短横线。
+ * 不允许空格、斜杠和中文，避免导出文件名与合并脚本识别出歧义。
+ */
+export function collectorIdError(value: string): string | null {
+  const trimmed: string = value.trim()
+  if (trimmed.length === 0) {
+    return '人员代号不能为空'
+  }
+  if (trimmed.length > COLLECTOR_ID_MAX_LENGTH) {
+    return '人员代号不能超过 ' + COLLECTOR_ID_MAX_LENGTH.toString() + ' 个字符'
+  }
+  if (trimmed !== value) {
+    return '人员代号首尾不能有空格'
+  }
+  for (let i: number = 0; i < value.length; i++) {
+    const c: number = value.charCodeAt(i)
+    const isDigit: boolean = c >= 48 && c <= 57
+    const isUpper: boolean = c >= 65 && c <= 90
+    const isLower: boolean = c >= 97 && c <= 122
+    const isDash: boolean = c === 45
+    const isUnderscore: boolean = c === 95
+    if (!(isDigit || isUpper || isLower || isDash || isUnderscore)) {
+      return '人员代号只能使用字母、数字、下划线或短横线'
+    }
+  }
+  return null
+}
+
+export function createEmptyState(): AppState {
+  const settings: Settings = {
+    collectorId: '',
+    photoQuality: 'normal',
+    continuousScan: false
+  }
+  const state: AppState = {
+    schemaVersion: SCHEMA_VERSION,
+    assets: [],
+    records: [],
+    changes: [],
+    settings,
+    archivedAt: null
+  }
+  return state
+}
+
+function copyState(state: AppState): AppState {
+  const next: AppState = {
+    schemaVersion: state.schemaVersion,
+    assets: state.assets,
+    records: state.records,
+    changes: state.changes,
+    settings: state.settings,
+    archivedAt: state.archivedAt
+  }
+  return next
+}
+
+export function setCollectorId(state: AppState, value: string): AppState {
+  const error: string | null = collectorIdError(value)
+  if (error !== null) {
+    throw new Error(error)
+  }
+  const next: AppState = copyState(state)
+  next.settings = {
+    collectorId: value,
+    photoQuality: state.settings.photoQuality,
+    continuousScan: state.settings.continuousScan
+  }
+  return next
+}
+
+export function addChange(state: AppState, change: FieldChange): AppState {
+  const next: AppState = copyState(state)
+  const changes: FieldChange[] = []
+  for (let i: number = 0; i < state.changes.length; i++) {
+    changes.push(state.changes[i])
+  }
+  changes.push(change)
+  next.changes = changes
+  return next
+}
+
+export function addPhoto(state: AppState, importRow: number, photo: PhotoRef): AppState {
+  const next: AppState = copyState(state)
+  const records: CollectionRecord[] = []
+  let found: boolean = false
+
+  for (let i: number = 0; i < state.records.length; i++) {
+    const record: CollectionRecord = state.records[i]
+    if (record.importRow !== importRow) {
+      records.push(record)
+      continue
+    }
+    found = true
+    const photos: PhotoRef[] = []
+    for (let p: number = 0; p < record.photos.length; p++) {
+      photos.push(record.photos[p])
+    }
+    photos.push(photo)
+    records.push({
+      importRow: record.importRow,
+      status: '已采集',
+      photos,
+      collectedAt: record.collectedAt === null ? photo.takenAt : record.collectedAt,
+      remark: record.remark
+    } as CollectionRecord)
+  }
+
+  if (!found) {
+    records.push({
+      importRow,
+      status: '已采集',
+      photos: [photo],
+      collectedAt: photo.takenAt,
+      remark: ''
+    } as CollectionRecord)
+  }
+
+  next.records = records
+  return next
+}
+
+export function removeRecord(state: AppState, importRow: number): AppState {
+  const next: AppState = copyState(state)
+  const records: CollectionRecord[] = []
+  for (let i: number = 0; i < state.records.length; i++) {
+    if (state.records[i].importRow !== importRow) {
+      records.push(state.records[i])
+    }
+  }
+  next.records = records
+  return next
+}
+
+/** 归档：保留历史变更与记录，清空当前活动清单。 */
+export function archiveActive(state: AppState, archivedAt: string): AppState {
+  const next: AppState = copyState(state)
+  next.archivedAt = archivedAt
+  next.assets = []
+  return next
+}
+
+export function findRecord(state: AppState, importRow: number): CollectionRecord | null {
+  for (let i: number = 0; i < state.records.length; i++) {
+    if (state.records[i].importRow === importRow) {
+      return state.records[i]
+    }
+  }
+  return null
+}
+
+export function countChangesFor(state: AppState, importRow: number): number {
+  let count: number = 0
+  for (let i: number = 0; i < state.changes.length; i++) {
+    if (state.changes[i].importRow === importRow) {
+      count += 1
+    }
+  }
+  return count
+}
