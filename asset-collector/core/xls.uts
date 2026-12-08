@@ -1,0 +1,782 @@
+import type { CsvTable } from './types.uts'
+import {
+  BUILTIN_DATE_FORMATS,
+  BUILTIN_TIME_FORMATS,
+  excelSerialToText,
+  formatCodeWithTime,
+  isDateFormatCode,
+  normalizeNewlines,
+  numberToText
+} from './text.uts'
+
+/**
+ * 老式 .xls（Excel 97–2003）解析：OLE2 复合文档 + BIFF8 记录流。
+ *
+ * 分两层：
+ * 1. OLE2：按 FAT / miniFAT 找到名为 Workbook（或 Book）的流。小于 4096 字节的流
+ *    存在 mini stream 里，大于等于的走常规扇区链，两条路径都要支持。
+ * 2. BIFF8：先扫全局段收集共享字符串表（SST）、单元格格式（XF / FORMAT），
+ *    再扫第一个工作表，把单元格按行号列号落格。
+ *
+ * 只支持 BIFF8（Excel 97 之后的默认格式）。更老的 BIFF5 文件里字符串是单字节编码，
+ * 强行解析会出乱码，所以直接报错让用户另存为 xlsx。
+ */
+
+const END_OF_CHAIN: number = 0xfffffffe
+const FREE_SECTOR: number = 0xffffffff
+const FAT_SECTOR: number = 0xfffffffd
+
+/**
+ * 单个流的读取上限。
+ * 目录项里的 size 是文件自己写的 u32（最大 4GB），照着它 new Uint8Array 会被一个
+ * 几百字节的畸形文件搞到 OOM，所以先按文件实际长度和这个上限夹一层。
+ */
+const MAX_STREAM_BYTES: number = 64 * 1024 * 1024
+
+/** BOOLERR 里错误码到 Excel 显示文本的映射。 */
+const ERROR_TEXT: string[] = [
+  '#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/A'
+]
+
+const ERROR_CODES: number[] = [0x00, 0x07, 0x0f, 0x17, 0x1d, 0x24, 0x2a]
+
+function u16(bytes: Uint8Array, offset: number): number {
+  return bytes[offset] | (bytes[offset + 1] << 8)
+}
+
+function u32(bytes: Uint8Array, offset: number): number {
+  return (
+    (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0
+  )
+}
+
+/** IEEE754 双精度，按位拼，避免依赖 DataView 在各端的行为差异。 */
+function readFloat64(bytes: Uint8Array, offset: number): number {
+  const low: number = u32(bytes, offset)
+  const high: number = u32(bytes, offset + 4)
+  const sign: number = (high >>> 31) === 1 ? -1 : 1
+  const exponent: number = (high >>> 20) & 0x7ff
+  const mantissaHigh: number = high & 0xfffff
+  if (exponent === 0x7ff) {
+    return mantissaHigh === 0 && low === 0 ? sign * Infinity : NaN
+  }
+  const mantissa: number = mantissaHigh * 4294967296 + low
+  if (exponent === 0) {
+    return sign * mantissa * Math.pow(2, -1074)
+  }
+  return sign * (1 + mantissa / 4503599627370496) * Math.pow(2, exponent - 1023)
+}
+
+/** RK 编码的数字：低位两个标志位，其余是整数或 double 的高 30 位。 */
+export function decodeRk(rk: number): number {
+  const divided: boolean = (rk & 0x01) !== 0
+  const isInteger: boolean = (rk & 0x02) !== 0
+  let value: number = 0
+  if (isInteger) {
+    value = (rk | 0) >> 2
+  } else {
+    const high: number = (rk & 0xfffffffc) >>> 0
+    const sign: number = (high >>> 31) === 1 ? -1 : 1
+    const exponent: number = (high >>> 20) & 0x7ff
+    const mantissaHigh: number = high & 0xfffff
+    if (exponent === 0) {
+      // 次正规数：尾数整块都在高 32 位里，低 32 位为 0，所以是 mantissaHigh * 2^32
+      value = sign * mantissaHigh * 4294967296 * Math.pow(2, -1074)
+    } else {
+      value = sign * (1 + mantissaHigh / 1048576) * Math.pow(2, exponent - 1023)
+    }
+  }
+  return divided ? value / 100 : value
+}
+
+/** UTF-16LE 解码目录项里的文件名。 */
+function utf16le(bytes: Uint8Array, offset: number, chars: number): string {
+  let out: string = ''
+  for (let i: number = 0; i < chars; i++) {
+    out += String.fromCharCode(bytes[offset + i * 2] | (bytes[offset + i * 2 + 1] << 8))
+  }
+  return out
+}
+
+type OleEntry = {
+  name: string
+  type: number
+  start: number
+  size: number
+}
+
+type OleFile = {
+  fat: number[]
+  miniFat: number[]
+  miniStream: Uint8Array
+  sectorSize: number
+  miniSize: number
+  miniCutoff: number
+  entries: OleEntry[]
+}
+
+function sectorOffset(sector: number, sectorSize: number): number {
+  return (sector + 1) * sectorSize
+}
+
+/** 沿 FAT 链把扇区号收集起来，顺带挡住畸形文件里的死循环。 */
+function fatChain(fat: number[], start: number): number[] {
+  const list: number[] = []
+  let current: number = start
+  while (current !== END_OF_CHAIN && current !== FREE_SECTOR && current < fat.length) {
+    if (list.length > 1000000) {
+      throw new Error('OLE2 扇区链异常（可能是文件损坏）')
+    }
+    list.push(current)
+    current = fat[current]
+  }
+  return list
+}
+
+function readFatSectors(bytes: Uint8Array, sectorSize: number, fatSectors: number[]): number[] {
+  const fat: number[] = []
+  const perSector: number = sectorSize / 4
+  for (let i: number = 0; i < fatSectors.length; i++) {
+    const base: number = sectorOffset(fatSectors[i], sectorSize)
+    if (base + sectorSize > bytes.length) {
+      throw new Error('OLE2 文件被截断（FAT 越界）')
+    }
+    for (let j: number = 0; j < perSector; j++) {
+      fat.push(u32(bytes, base + j * 4))
+    }
+  }
+  return fat
+}
+
+function readOle(bytes: Uint8Array): OleFile {
+  if (bytes.length < 512 || u32(bytes, 0) !== 0xe011cfd0) {
+    throw new Error('不是有效的 xls 文件（缺少 OLE2 文件头）')
+  }
+  const sectorShift: number = u16(bytes, 0x1e)
+  const miniShift: number = u16(bytes, 0x20)
+  if (sectorShift !== 9 && sectorShift !== 12) {
+    throw new Error('xls 扇区大小异常，文件可能已损坏')
+  }
+  const sectorSize: number = 1 << sectorShift
+  const miniSize: number = 1 << miniShift
+  const dirStart: number = u32(bytes, 0x30)
+  const miniCutoff: number = u32(bytes, 0x38)
+  const miniFatStart: number = u32(bytes, 0x3c)
+  const miniFatCount: number = u32(bytes, 0x40)
+  const difatStart: number = u32(bytes, 0x44)
+  const difatCount: number = u32(bytes, 0x48)
+
+  // DIFAT：先在文件头里拿 109 项，不够再顺着 DIFAT 扇区链找
+  const fatSectors: number[] = []
+  for (let i: number = 0; i < 109; i++) {
+    const sector: number = u32(bytes, 0x4c + i * 4)
+    if (sector !== FREE_SECTOR && sector !== END_OF_CHAIN) {
+      fatSectors.push(sector)
+    }
+  }
+  let difatSector: number = difatStart
+  let remaining: number = difatCount
+  const perDifat: number = sectorSize / 4 - 1
+  // 链上界按文件实际扇区数封顶：difatCount 是文件自己声明的，自环链能跑几十亿次
+  const maxDifatSteps: number = Math.floor(bytes.length / sectorSize) + 1
+  let difatSteps: number = 0
+  while (remaining > 0 && difatSector !== FREE_SECTOR && difatSector !== END_OF_CHAIN) {
+    difatSteps += 1
+    if (difatSteps > maxDifatSteps || fatSectors.length > maxDifatSteps * perDifat) {
+      throw new Error('OLE2 的 FAT 索引链异常（文件可能已损坏）')
+    }
+    const base: number = sectorOffset(difatSector, sectorSize)
+    if (base + sectorSize > bytes.length) {
+      break
+    }
+    for (let i: number = 0; i < perDifat; i++) {
+      const sector: number = u32(bytes, base + i * 4)
+      if (sector !== FREE_SECTOR && sector !== END_OF_CHAIN && sector !== FAT_SECTOR) {
+        fatSectors.push(sector)
+      }
+    }
+    difatSector = u32(bytes, base + perDifat * 4)
+    remaining -= 1
+  }
+
+  const fat: number[] = readFatSectors(bytes, sectorSize, fatSectors)
+
+  // 目录项：每项 128 字节
+  const entries: OleEntry[] = []
+  const dirSectors: number[] = fatChain(fat, dirStart)
+  for (let i: number = 0; i < dirSectors.length; i++) {
+    const base: number = sectorOffset(dirSectors[i], sectorSize)
+    if (base + sectorSize > bytes.length) {
+      break
+    }
+    const perSector: number = sectorSize / 128
+    for (let j: number = 0; j < perSector; j++) {
+      const at: number = base + j * 128
+      const nameLength: number = u16(bytes, at + 0x40)
+      const type: number = bytes[at + 0x42]
+      if (type === 0 || nameLength < 2) {
+        continue
+      }
+      const chars: number = Math.max(0, Math.floor(nameLength / 2) - 1)
+      entries.push({
+        name: utf16le(bytes, at, chars),
+        type,
+        start: u32(bytes, at + 0x74),
+        size: u32(bytes, at + 0x78)
+      } as OleEntry)
+    }
+  }
+
+  // mini stream 是根目录项指向的那条流
+  let miniStream: Uint8Array = new Uint8Array(0)
+  for (let i: number = 0; i < entries.length; i++) {
+    if (entries[i].type === 5) {
+      const root: OleEntry = entries[i]
+      if (root.size > 0) {
+        miniStream = readChainBytes(bytes, fat, root.start, root.size, sectorSize)
+      }
+      break
+    }
+  }
+
+  // miniFAT 本身也用常规扇区链存放
+  const miniFat: number[] = []
+  if (miniFatCount > 0 && miniFatStart !== FREE_SECTOR) {
+    const miniSectors: number[] = fatChain(fat, miniFatStart)
+    const flat: number[] = readFatSectors(bytes, sectorSize, miniSectors)
+    for (let i: number = 0; i < flat.length; i++) {
+      miniFat.push(flat[i])
+    }
+  }
+
+  return { fat, miniFat, miniStream, sectorSize, miniSize, miniCutoff, entries } as OleFile
+}
+
+/** 按 FAT 链把扇区拼成完整字节。 */
+function readChainBytes(
+  bytes: Uint8Array,
+  fat: number[],
+  start: number,
+  size: number,
+  sectorSize: number
+): Uint8Array {
+  if (size > MAX_STREAM_BYTES || size > bytes.length) {
+    throw new Error('流大小异常（' + size.toString() + ' 字节），文件可能已损坏')
+  }
+  const out: Uint8Array = new Uint8Array(size)
+  const sectors: number[] = fatChain(fat, start)
+  let written: number = 0
+  for (let i: number = 0; i < sectors.length && written < size; i++) {
+    const base: number = sectorOffset(sectors[i], sectorSize)
+    if (base + sectorSize > bytes.length) {
+      break
+    }
+    const count: number = Math.min(sectorSize, size - written)
+    out.set(bytes.subarray(base, base + count), written)
+    written += count
+  }
+  if (written < size) {
+    throw new Error('OLE2 流被截断，文件可能不完整')
+  }
+  return out
+}
+
+/** 从 OLE2 容器里取出指定名字的流。 */
+export function readOleStream(bytes: Uint8Array, name: string): Uint8Array | null {
+  const ole: OleFile = readOle(bytes)
+  let target: OleEntry | null = null
+  for (let i: number = 0; i < ole.entries.length; i++) {
+    if (ole.entries[i].type === 2 && ole.entries[i].name === name) {
+      target = ole.entries[i]
+      break
+    }
+  }
+  if (target === null || target.size === 0) {
+    return null
+  }
+
+  if (target.size >= ole.miniCutoff) {
+    return readChainBytes(bytes, ole.fat, target.start, target.size, ole.sectorSize)
+  }
+
+  if (target.size > MAX_STREAM_BYTES) {
+    throw new Error('流大小异常（' + target.size.toString() + ' 字节），文件可能已损坏')
+  }
+  // 小流存在 mini stream 里，按 miniSize 切片，链由 miniFAT 给出
+  const out: Uint8Array = new Uint8Array(target.size)
+  let written: number = 0
+  let current: number = target.start
+  const guard: number = target.size / ole.miniSize + 1024
+  let steps: number = 0
+  while (current !== END_OF_CHAIN && current !== FREE_SECTOR && written < target.size) {
+    steps += 1
+    if (steps > guard) {
+      throw new Error('OLE2 迷你流链异常（可能是文件损坏）')
+    }
+    const base: number = current * ole.miniSize
+    if (base + ole.miniSize > ole.miniStream.length) {
+      break
+    }
+    const count: number = Math.min(ole.miniSize, target.size - written)
+    out.set(ole.miniStream.subarray(base, base + count), written)
+    written += count
+    if (current >= ole.miniFat.length) {
+      break
+    }
+    current = ole.miniFat[current]
+  }
+  if (written < target.size) {
+    throw new Error('OLE2 迷你流被截断，文件可能不完整')
+  }
+  return out
+}
+
+/** BIFF8 字符串：长度 + 编码标志 + 字符数据（不跨记录）。 */
+function readUnicodeString(data: Uint8Array, offset: number, stop: number = -1): string {
+  const limit: number = stop >= 0 ? Math.min(stop, data.length) : data.length
+  if (offset + 3 > limit) {
+    return ''
+  }
+  const chars: number = u16(data, offset)
+  if (chars === 0) {
+    return ''
+  }
+  const flags: number = data[offset + 2]
+  const high: boolean = (flags & 0x01) !== 0
+  let pos: number = offset + 3
+  let out: string = ''
+  for (let i: number = 0; i < chars; i++) {
+    if (high) {
+      if (pos + 1 >= limit) {
+        break
+      }
+      out += String.fromCharCode(u16(data, pos))
+      pos += 2
+    } else {
+      if (pos >= limit) {
+        break
+      }
+      out += String.fromCharCode(data[pos])
+      pos += 1
+    }
+  }
+  // 富文本与扩展数据在字符之后，本解析器只取纯文本，长度由记录边界兜住，不必在这里跳。
+  return out
+}
+
+/** SST 跨 CONTINUE 记录，所以用带段边界的游标读。 */
+type SstCursor = {
+  data: Uint8Array
+  starts: number[]
+  ends: number[]
+  segment: number
+  pos: number
+}
+
+function sstAdvance(cursor: SstCursor): void {
+  while (cursor.segment < cursor.ends.length && cursor.pos >= cursor.ends[cursor.segment]) {
+    cursor.segment += 1
+    if (cursor.segment < cursor.ends.length) {
+      cursor.pos = cursor.starts[cursor.segment]
+    }
+  }
+}
+
+function sstByte(cursor: SstCursor): number {
+  sstAdvance(cursor)
+  if (cursor.segment >= cursor.ends.length) {
+    throw new Error('共享字符串表数据提前结束')
+  }
+  const value: number = cursor.data[cursor.pos]
+  cursor.pos += 1
+  return value
+}
+
+function sstU16(cursor: SstCursor): number {
+  const low: number = sstByte(cursor)
+  const high: number = sstByte(cursor)
+  return low | (high << 8)
+}
+
+function sstU32(cursor: SstCursor): number {
+  const low: number = sstU16(cursor)
+  const high: number = sstU16(cursor)
+  return (low | (high << 16)) >>> 0
+}
+
+function sstSkip(cursor: SstCursor, count: number): void {
+  let left: number = count
+  while (left > 0) {
+    sstAdvance(cursor)
+    if (cursor.segment >= cursor.ends.length) {
+      return
+    }
+    const available: number = cursor.ends[cursor.segment] - cursor.pos
+    const step: number = Math.min(left, available)
+    cursor.pos += step
+    left -= step
+  }
+}
+
+/** 读字符数据，跨越段边界时要重新读一字节编码标志。 */
+function sstChars(cursor: SstCursor, chars: number, high: boolean): string {
+  let out: string = ''
+  let left: number = chars
+  let wide: boolean = high
+  while (left > 0) {
+    if (cursor.pos >= cursor.ends[cursor.segment]) {
+      cursor.segment += 1
+      if (cursor.segment >= cursor.ends.length) {
+        throw new Error('共享字符串在段边界被截断')
+      }
+      cursor.pos = cursor.starts[cursor.segment]
+      wide = (cursor.data[cursor.pos] & 0x01) !== 0
+      cursor.pos += 1
+    }
+    const available: number = cursor.ends[cursor.segment] - cursor.pos
+    if (wide) {
+      const count: number = Math.min(left, Math.floor(available / 2))
+      if (count === 0) {
+        throw new Error('共享字符串的宽字符在段边界被截断')
+      }
+      for (let i: number = 0; i < count; i++) {
+        out += String.fromCharCode(cursor.data[cursor.pos] | (cursor.data[cursor.pos + 1] << 8))
+        cursor.pos += 2
+      }
+      left -= count
+    } else {
+      const count: number = Math.min(left, available)
+      for (let i: number = 0; i < count; i++) {
+        out += String.fromCharCode(cursor.data[cursor.pos])
+        cursor.pos += 1
+      }
+      left -= count
+    }
+  }
+  return out
+}
+
+function parseSst(cursor: SstCursor): string[] {
+  const total: number = sstU32(cursor)
+  const unique: number = sstU32(cursor)
+  const list: string[] = []
+  const limit: number = Math.min(unique, 1000000)
+  for (let i: number = 0; i < limit; i++) {
+    const chars: number = sstU16(cursor)
+    const flags: number = sstByte(cursor)
+    const high: boolean = (flags & 0x01) !== 0
+    const rich: boolean = (flags & 0x08) !== 0
+    const extended: boolean = (flags & 0x04) !== 0
+    const runs: number = rich ? sstU16(cursor) : 0
+    const extSize: number = extended ? sstU32(cursor) : 0
+    const text: string = sstChars(cursor, chars, high)
+    sstSkip(cursor, runs * 4 + extSize)
+    list.push(normalizeNewlines(text))
+  }
+  if (total > 0 && list.length === 0) {
+    throw new Error('共享字符串表为空但计数不为零，文件可能已损坏')
+  }
+  return list
+}
+
+type XfInfo = {
+  date: boolean
+  withTime: boolean
+}
+
+/** 扫一遍全局段，收集 SST、XF 与自定义格式。 */
+type Globals = {
+  shared: string[]
+  xf: XfInfo[]
+  sheetStart: number
+  date1904: boolean
+}
+
+function readGlobals(stream: Uint8Array): Globals {
+  const shared: string[] = []
+  const customIds: number[] = []
+  const customCodes: string[] = []
+  const xfFormats: number[] = []
+  let sheetStart: number = -1
+  let pos: number = 0
+  let biffVersion: number = 0
+  let date1904: boolean = false
+
+  while (pos + 4 <= stream.length) {
+    const type: number = u16(stream, pos)
+    const length: number = u16(stream, pos + 2)
+    const start: number = pos + 4
+    const stop: number = start + length
+    if (stop > stream.length) {
+      break
+    }
+
+    if (type === 0x0809) {
+      // BOF：第 5、6 字节是子流类型
+      const subtype: number = length >= 6 ? u16(stream, start + 2) : 0
+      if (biffVersion === 0 && length >= 4) {
+        biffVersion = u16(stream, start)
+      }
+      if (subtype === 0x0010) {
+        sheetStart = pos
+        break
+      }
+    } else if (type === 0x00fc) {
+      // SST：把自身的 CONTINUE 记录一起接上
+      const starts: number[] = [start]
+      const ends: number[] = [stop]
+      let probe: number = stop
+      while (probe + 4 <= stream.length && u16(stream, probe) === 0x003c) {
+        const contLength: number = u16(stream, probe + 2)
+        starts.push(probe + 4)
+        ends.push(probe + 4 + contLength)
+        probe = probe + 4 + contLength
+      }
+      const cursor: SstCursor = { data: stream, starts, ends, segment: 0, pos: start } as SstCursor
+      const parsed: string[] = parseSst(cursor)
+      for (let i: number = 0; i < parsed.length; i++) {
+        shared.push(parsed[i])
+      }
+      pos = probe
+      continue
+    } else if (type === 0x0022) {
+      // 1904：Mac 老格式的日期系统标志，非零表示从 1904-01-01 起算
+      if (length >= 2 && u16(stream, start) !== 0) {
+        date1904 = true
+      }
+    } else if (type === 0x00e0) {
+      // XF：偏移 2 是格式编号
+      xfFormats.push(length >= 4 ? u16(stream, start + 2) : 0)
+    } else if (type === 0x041e) {
+      // FORMAT：格式编号 + 字符串
+      if (length >= 5) {
+        customIds.push(u16(stream, start))
+        customCodes.push(readUnicodeString(stream, start + 2, stop))
+      }
+    }
+
+    pos = stop
+  }
+
+  if (biffVersion !== 0 && biffVersion !== 0x0600) {
+    throw new Error(
+      '这个 xls 是 Excel 95 及更早的旧格式（BIFF' +
+        (biffVersion >> 8).toString() +
+        '），请在电脑上另存为 xlsx 后重新导入'
+    )
+  }
+  if (sheetStart < 0) {
+    throw new Error('xls 里找不到工作表')
+  }
+
+  const xf: XfInfo[] = []
+  for (let i: number = 0; i < xfFormats.length; i++) {
+    const formatId: number = xfFormats[i]
+    let date: boolean = BUILTIN_DATE_FORMATS.indexOf(formatId) >= 0
+    let withTime: boolean = BUILTIN_TIME_FORMATS.indexOf(formatId) >= 0
+    const custom: number = customIds.indexOf(formatId)
+    if (custom >= 0) {
+      date = isDateFormatCode(customCodes[custom])
+      withTime = formatCodeWithTime(customCodes[custom])
+    }
+    xf.push({ date, withTime } as XfInfo)
+  }
+
+  return { shared, xf, sheetStart, date1904 } as Globals
+}
+
+function errorText(code: number): string {
+  const index: number = ERROR_CODES.indexOf(code)
+  return index >= 0 ? ERROR_TEXT[index] : ''
+}
+
+type Grid = {
+  rowCount: number
+  cells: Map<number, string[]>
+}
+
+function placeCell(grid: Grid, row: number, col: number, text: string): void {
+  let line: string[] = []
+  if (grid.cells.has(row)) {
+    line = grid.cells.get(row) as string[]
+  } else {
+    grid.cells.set(row, line)
+  }
+  while (line.length < col) {
+    line.push('')
+  }
+  line[col] = text
+  if (row + 1 > grid.rowCount) {
+    grid.rowCount = row + 1
+  }
+}
+
+/** 单元格格式里是不是日期，越界时按普通数字处理。 */
+function styleAt(xf: XfInfo[], index: number): XfInfo | null {
+  return index >= 0 && index < xf.length ? xf[index] : null
+}
+
+function numberCellText(value: number, style: XfInfo | null, date1904: boolean): string {
+  if (style !== null && style.date) {
+    return excelSerialToText(value, date1904, style.withTime)
+  }
+  return numberToText(value)
+}
+
+/** 解析 BIFF8 工作表，输出与原表一致的网格。 */
+function parseSheet(stream: Uint8Array, globals: Globals): CsvTable {
+  const grid: Grid = { rowCount: 0, cells: new Map<number, string[]>() } as Grid
+  const shared: string[] = globals.shared
+  const xf: XfInfo[] = globals.xf
+  const date1904: boolean = globals.date1904
+  let pos: number = globals.sheetStart
+  // FORMULA 的结果是字符串时，内容放在紧随其后的 STRING / RSTRING 记录里
+  let pendingRow: number = -1
+  let pendingCol: number = -1
+
+  while (pos + 4 <= stream.length) {
+    const type: number = u16(stream, pos)
+    const length: number = u16(stream, pos + 2)
+    const start: number = pos + 4
+    const stop: number = start + length
+    if (stop > stream.length) {
+      break
+    }
+    if (type === 0x000a) {
+      break
+    }
+
+    if (type === 0x00fd && length >= 10) {
+      // LABELSST
+      const row: number = u16(stream, start)
+      const col: number = u16(stream, start + 2)
+      const isst: number = u32(stream, start + 6)
+      placeCell(grid, row, col, isst < shared.length ? shared[isst] : '')
+    } else if (type === 0x0204 && length >= 8) {
+      // LABEL（BIFF8 里少见，但有些导出工具会写）
+      const row: number = u16(stream, start)
+      const col: number = u16(stream, start + 2)
+      placeCell(grid, row, col, normalizeNewlines(readUnicodeString(stream, start + 6, stop)))
+    } else if (type === 0x0203 && length >= 14) {
+      // NUMBER
+      const row: number = u16(stream, start)
+      const col: number = u16(stream, start + 2)
+      const style: XfInfo | null = styleAt(xf, u16(stream, start + 4))
+      placeCell(grid, row, col, numberCellText(readFloat64(stream, start + 6), style, date1904))
+    } else if (type === 0x027e && length >= 10) {
+      // RK
+      const row: number = u16(stream, start)
+      const col: number = u16(stream, start + 2)
+      const style: XfInfo | null = styleAt(xf, u16(stream, start + 4))
+      placeCell(grid, row, col, numberCellText(decodeRk(u32(stream, start + 6)), style, date1904))
+    } else if (type === 0x00bd && length >= 12) {
+      // MULRK：一行里连续的多个 RK，末尾还有列号
+      const row: number = u16(stream, start)
+      const first: number = u16(stream, start + 2)
+      const count: number = Math.floor((length - 6) / 6)
+      for (let i: number = 0; i < count; i++) {
+        const at: number = start + 4 + i * 6
+        const style: XfInfo | null = styleAt(xf, u16(stream, at))
+        placeCell(grid, row, first + i, numberCellText(decodeRk(u32(stream, at + 2)), style, date1904))
+      }
+    } else if (type === 0x0205 && length >= 8) {
+      // BOOLERR
+      const row: number = u16(stream, start)
+      const col: number = u16(stream, start + 2)
+      const value: number = stream[start + 6]
+      const isError: number = stream[start + 7]
+      placeCell(grid, row, col, isError !== 0 ? errorText(value) : value !== 0 ? 'TRUE' : 'FALSE')
+    } else if (type === 0x0006 && length >= 14) {
+      // FORMULA：结果 8 字节，末两字节为 0xFFFF 时是特殊值
+      const row: number = u16(stream, start)
+      const col: number = u16(stream, start + 2)
+      const style: XfInfo | null = styleAt(xf, u16(stream, start + 4))
+      const special: boolean = stream[start + 12] === 0xff && stream[start + 13] === 0xff
+      if (special) {
+        const kind: number = stream[start + 6]
+        if (kind === 0) {
+          pendingRow = row
+          pendingCol = col
+        } else if (kind === 1) {
+          placeCell(grid, row, col, stream[start + 8] !== 0 ? 'TRUE' : 'FALSE')
+        } else if (kind === 2) {
+          placeCell(grid, row, col, errorText(stream[start + 8]))
+        } else {
+          placeCell(grid, row, col, '')
+        }
+      } else {
+        placeCell(grid, row, col, numberCellText(readFloat64(stream, start + 6), style, date1904))
+      }
+    } else if (type !== 0x0207 && type !== 0x00d6 && pendingRow >= 0) {
+      // FORMULA 声明结果是字符串却没跟 STRING 记录：清掉，免得后面的 STRING 串到这一格
+      pendingRow = -1
+      pendingCol = -1
+    }
+    if ((type === 0x0207 || type === 0x00d6) && pendingRow >= 0 && length >= 3) {
+      // STRING / RSTRING：接在 FORMULA 之后，存的是公式算出来的文本
+      placeCell(
+        grid,
+        pendingRow,
+        pendingCol,
+        normalizeNewlines(readUnicodeString(stream, start, stop))
+      )
+      pendingRow = -1
+      pendingCol = -1
+    }
+
+    pos = stop
+  }
+
+  if (grid.rowCount === 0) {
+    return { headers: [], rows: [] } as CsvTable
+  }
+
+  // 按行号顺序铺成二维数组，缺的行留空、缺的列补空串
+  const lines: string[][] = []
+  let width: number = 0
+  for (let r: number = 0; r < grid.rowCount; r++) {
+    let line: string[] = []
+    if (grid.cells.has(r)) {
+      line = grid.cells.get(r) as string[]
+    }
+    while (line.length > 0 && line[line.length - 1] === '') {
+      line.pop()
+    }
+    if (line.length === 0) {
+      continue
+    }
+    if (line.length > width) {
+      width = line.length
+    }
+    lines.push(line)
+  }
+  if (lines.length === 0) {
+    return { headers: [], rows: [] } as CsvTable
+  }
+
+  const headers: string[] = lines[0]
+  while (headers.length < width) {
+    headers.push('')
+  }
+  const rows: string[][] = []
+  for (let i: number = 1; i < lines.length; i++) {
+    while (lines[i].length < width) {
+      lines[i].push('')
+    }
+    rows.push(lines[i])
+  }
+  return { headers, rows } as CsvTable
+}
+
+/** 解析 .xls 的第一个工作表。 */
+export function parseXls(bytes: Uint8Array): CsvTable {
+  let stream: Uint8Array | null = readOleStream(bytes, 'Workbook')
+  if (stream === null) {
+    stream = readOleStream(bytes, 'Book')
+  }
+  if (stream === null) {
+    throw new Error('xls 里找不到 Workbook 数据流，文件可能已损坏或加密')
+  }
+  const globals: Globals = readGlobals(stream)
+  return parseSheet(stream, globals)
+}

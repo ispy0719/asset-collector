@@ -1,0 +1,294 @@
+/**
+ * 极简 XML 扫描器：不做 DOM，只按文档顺序吐出标签和文本节点。
+ *
+ * 为什么不用 DOM：xlsx 的 sheet XML 动辄几 MB，建成对象树在手机上内存开销太大，
+ * 而且我们只需要顺序扫一遍取单元格。这里提供的是「流式」的最小能力。
+ *
+ * 只做 XML 中实际会出现的子集：元素、属性、自闭合、注释、CDATA、处理指令、
+ * 五种预定义实体和数字字符引用。不处理 DTD 与命名空间校验。
+ */
+
+export type XmlTag = {
+  /** 标签名，已去掉 `x:` 这类前缀。 */
+  name: string
+  /** 开始的 `<` 在源串中的位置。 */
+  start: number
+  /** `>` 之后的位置，也就是文本节点的起点。 */
+  stop: number
+  /** 结束标签（`</x>`）。 */
+  end: boolean
+  /** 自闭合（`<x/>`）。 */
+  selfClose: boolean
+  /** 完整的开始标签原文，形如 `<c r="A1" t="s">`。 */
+  raw: string
+}
+
+function isNameChar(code: number): boolean {
+  // 字母、数字、下划线、冒号、点、连字符
+  if (code >= 97 && code <= 122) return true
+  if (code >= 65 && code <= 90) return true
+  if (code >= 48 && code <= 57) return true
+  return code === 95 || code === 58 || code === 45 || code === 46
+}
+
+/** 找 `token` 第一次出现的结束位置（返回结束符之后），找不到返回 -1。 */
+function skipPast(xml: string, from: number, token: string): number {
+  const at: number = xml.indexOf(token, from)
+  if (at < 0) {
+    return -1
+  }
+  return at + token.length
+}
+
+/**
+ * 从 from 开始找下一个标签。`<?xml`、`<!--`、`<![CDATA[`、`<!DOCTYPE` 会被跳过。
+ * 到文件末尾没有标签时返回 null。
+ */
+export function nextTag(xml: string, from: number): XmlTag | null {
+  const len: number = xml.length
+  let pos: number = from
+
+  while (pos < len) {
+    const lt: number = xml.indexOf('<', pos)
+    if (lt < 0) {
+      return null
+    }
+
+    if (xml.startsWith('<!--', lt)) {
+      pos = skipPast(xml, lt + 4, '-->')
+      if (pos < 0) return null
+      continue
+    }
+    if (xml.startsWith('<![CDATA[', lt)) {
+      pos = skipPast(xml, lt + 9, ']]>')
+      if (pos < 0) return null
+      continue
+    }
+    if (xml.startsWith('<?', lt)) {
+      pos = skipPast(xml, lt + 2, '?>')
+      if (pos < 0) return null
+      continue
+    }
+    if (xml.startsWith('<!', lt)) {
+      // DOCTYPE 之类：内部子集可能含 '>'，这里只处理没有子集的情况
+      pos = skipPast(xml, lt + 2, '>')
+      if (pos < 0) return null
+      continue
+    }
+
+    // 正常标签：解析名字与结束位置（跳过引号里的 '>'）
+    let cursor: number = lt + 1
+    let end: boolean = false
+    if (xml.charAt(cursor) === '/') {
+      end = true
+      cursor += 1
+    }
+    const nameStart: number = cursor
+    while (cursor < len && isNameChar(xml.charCodeAt(cursor))) {
+      cursor += 1
+    }
+    if (cursor === nameStart) {
+      // 不是合法标签，跳到下一个 '<' 继续
+      pos = lt + 1
+      continue
+    }
+    let rawName: string = xml.substring(nameStart, cursor)
+    const colon: number = rawName.lastIndexOf(':')
+    if (colon >= 0) {
+      rawName = rawName.substring(colon + 1)
+    }
+
+    let quote: number = 0
+    let close: number = -1
+    while (cursor < len) {
+      const code: number = xml.charCodeAt(cursor)
+      if (quote !== 0) {
+        if (code === quote) {
+          quote = 0
+        }
+      } else if (code === 34 || code === 39) {
+        quote = code
+      } else if (code === 62) {
+        close = cursor
+        break
+      }
+      cursor += 1
+    }
+    if (close < 0) {
+      return null
+    }
+
+    // 自闭合判定要跳过 `>` 前的空白：`<c r="A1" />` 也算自闭合，
+    // 只看 close-1 是不是 '/' 会把这种写法当普通开标签，导致后面整行数据丢失。
+    let selfMarker: number = close - 1
+    while (selfMarker > lt && (xml.charCodeAt(selfMarker) === 32 || xml.charCodeAt(selfMarker) === 9 ||
+      xml.charCodeAt(selfMarker) === 10 || xml.charCodeAt(selfMarker) === 13)) {
+      selfMarker -= 1
+    }
+    const selfClose: boolean = !end && selfMarker > lt && xml.charAt(selfMarker) === '/'
+    return {
+      name: rawName,
+      start: lt,
+      stop: close + 1,
+      end,
+      selfClose,
+      raw: xml.substring(lt, close + 1)
+    } as XmlTag
+  }
+
+  return null
+}
+
+/** 取标签属性值，没有该属性时返回空串。属性名不带命名空间前缀比较。 */
+export function attrOf(tag: XmlTag, name: string): string {
+  const raw: string = tag.raw
+  const len: number = raw.length
+  let pos: number = 1
+  // 跳过标签名和结束斜杠
+  while (pos < len && isNameChar(raw.charCodeAt(pos))) {
+    pos += 1
+  }
+  while (pos < len) {
+    while (pos < len && (raw.charCodeAt(pos) === 32 || raw.charCodeAt(pos) === 9 ||
+      raw.charCodeAt(pos) === 10 || raw.charCodeAt(pos) === 13 || raw.charCodeAt(pos) === 47)) {
+      pos += 1
+    }
+    if (pos >= len || raw.charAt(pos) === '>') {
+      return ''
+    }
+    const keyStart: number = pos
+    while (pos < len && raw.charCodeAt(pos) !== 61 && raw.charCodeAt(pos) !== 32 &&
+      raw.charCodeAt(pos) !== 62) {
+      pos += 1
+    }
+    const key: string = raw.substring(keyStart, pos)
+    while (pos < len && raw.charCodeAt(pos) !== 61) {
+      pos += 1
+    }
+    if (pos >= len) {
+      return ''
+    }
+    pos += 1 // 跳过 '='
+    while (pos < len && (raw.charCodeAt(pos) === 32 || raw.charCodeAt(pos) === 9 ||
+      raw.charCodeAt(pos) === 10 || raw.charCodeAt(pos) === 13)) {
+      pos += 1
+    }
+    const quote: string = raw.charAt(pos)
+    if (quote !== '"' && quote !== "'") {
+      return ''
+    }
+    pos += 1
+    const valueStart: number = pos
+    while (pos < len && raw.charAt(pos) !== quote) {
+      pos += 1
+    }
+    const value: string = raw.substring(valueStart, pos)
+    pos += 1
+    const plain: string = key.indexOf(':') >= 0 ? key.substring(key.lastIndexOf(':') + 1) : key
+    if (plain === name) {
+      return decodeXmlEntities(value)
+    }
+  }
+  return ''
+}
+
+/** 把 XML 的实体与数字字符引用还原成普通文本。 */
+export function decodeXmlEntities(text: string): string {
+  if (text.indexOf('&') < 0) {
+    return text
+  }
+  let out: string = ''
+  let pos: number = 0
+  while (true) {
+    const amp: number = text.indexOf('&', pos)
+    if (amp < 0) {
+      out += text.substring(pos)
+      return out
+    }
+    out += text.substring(pos, amp)
+    const semi: number = text.indexOf(';', amp + 1)
+    if (semi < 0 || semi - amp > 12) {
+      out += '&'
+      pos = amp + 1
+      continue
+    }
+    const body: string = text.substring(amp + 1, semi)
+    if (body === 'amp') {
+      out += '&'
+    } else if (body === 'lt') {
+      out += '<'
+    } else if (body === 'gt') {
+      out += '>'
+    } else if (body === 'quot') {
+      out += '"'
+    } else if (body === 'apos') {
+      out += "'"
+    } else if (body.startsWith('#x') || body.startsWith('#X')) {
+      const code: number = parseInt(body.substring(2), 16)
+      out += isNaN(code) || code < 0 || code > 0x10ffff ? '&' + body + ';' : String.fromCodePoint(code)
+    } else if (body.startsWith('#')) {
+      const code: number = parseInt(body.substring(1), 10)
+      out += isNaN(code) || code < 0 || code > 0x10ffff ? '&' + body + ';' : String.fromCodePoint(code)
+    } else {
+      out += '&' + body + ';'
+    }
+    pos = semi + 1
+  }
+}
+
+/**
+ * 取出 `tag` 的开始与结束之间的内容（含子标签原文），同名嵌套会正确配对。
+ * 从 startPos 开始找；跳过前面的其他标签。找不到结束标签时返回 null。
+ */
+export function tagInner(xml: string, tagName: string, startPos: number = 0): string | null {
+  let pos: number = startPos
+  let contentStart: number = -1
+  let depth: number = 0
+
+  while (true) {
+    const tag: XmlTag | null = nextTag(xml, pos)
+    if (tag === null) {
+      return null
+    }
+    if (tag.name === tagName) {
+      if (tag.end) {
+        if (contentStart >= 0) {
+          if (depth === 0) {
+            return xml.substring(contentStart, tag.start)
+          }
+          depth -= 1
+        }
+      } else if (tag.selfClose) {
+        if (contentStart < 0) {
+          // 第一个就是自闭合标签，内部为空
+          return ''
+        }
+      } else {
+        if (contentStart < 0) {
+          contentStart = tag.stop
+        } else {
+          depth += 1
+        }
+      }
+    }
+    pos = tag.stop
+  }
+}
+
+/** 取第一个同名标签的内部文本（子标签会被原样包含，调用方自己再处理）。 */
+export function findTagInner(xml: string, tagName: string): string | null {
+  let pos: number = 0
+  while (true) {
+    const tag: XmlTag | null = nextTag(xml, pos)
+    if (tag === null) {
+      return null
+    }
+    if (!tag.end && tag.name === tagName) {
+      if (tag.selfClose) {
+        return ''
+      }
+      return tagInner(xml, tagName, tag.start)
+    }
+    pos = tag.stop
+  }
+}

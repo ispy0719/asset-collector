@@ -2,14 +2,15 @@
   <view class="page">
     <view class="card">
       <text class="title">导入资产清单</text>
-      <text class="hint">在电脑上用工具脚本生成「资产清单_导入.csv」，传到手机后在这里选择。App 只读 CSV，不直接解析 xlsx。</text>
-      <button class="primary" :disabled="busy" @click="pickFile">选择 CSV 文件</button>
+      <text class="hint">支持 .csv / .xls / .xlsx，可以直接选 Excel 台账原文，表头上方的标题行会自动跳过。CSV 请用 UTF-8 编码。</text>
+      <button class="primary" :disabled="busy" @click="pickFile">选择台账文件</button>
       <text v-if="fileName.length > 0" class="file">已选择：{{ fileName }}</text>
       <text v-if="errorText.length > 0" class="error">{{ errorText }}</text>
     </view>
 
     <view v-if="summary !== null" class="card">
       <text class="section">核对结果</text>
+      <text class="meta">{{ sourceText }}</text>
       <SummaryBar
         :valid="summary.validCodes"
         :empty-count="summary.emptyCodes"
@@ -35,20 +36,21 @@
 
 <script setup lang="uts">
 import { computed, ref } from 'vue'
-import { parseCsv } from '../../core/csv.uts'
 import { buildImport } from '../../core/importer.uts'
 import type { ImportAnomaly, ImportSummary } from '../../core/importer.uts'
 import { createEmptyState } from '../../core/store.uts'
 import { clearOutsidePhotos, getState, setState } from '../../core/session.uts'
 import { createFileGateway } from '../../platform/uni-adapters.uts'
 import { archiveState, nowStamp, saveState } from '../../platform/persist.uts'
-import { utf8Decode } from '../../core/zip-store.uts'
+import { isSupportedFile, parseSheetFile } from '../../core/sheet-import.uts'
+import type { SheetParseResult } from '../../core/sheet-import.uts'
 import SummaryBar from '../../components/SummaryBar.uvue'
 
 const fileName = ref('')
 const errorText = ref('')
 const busy = ref(false)
 const summary = ref<ImportSummary | null>(null)
+const sourceText = ref('')
 
 const preview = computed((): ImportAnomaly[] => {
   const current = summary.value
@@ -75,24 +77,37 @@ function pickedPath(res: { tempFilePaths?: string[]; tempFiles?: { path: string 
   return ''
 }
 
-/** extension 过滤在 App 端只有 Harmony 生效，安卓/iOS 选到别的文件要自己拦。 */
-function isCsvPath(path: string): boolean {
-  return path.toLowerCase().endsWith('.csv')
+/**
+ * 扩展名过滤在 App 端只有鸿蒙生效，安卓/iOS 选到别的文件要自己拦。
+ * 鸿蒙给的临时路径经常没有后缀（形如 1796739882846-0-ledger），
+ * 这种情况不能拦，交给 isSupportedFile 按文件内容判断。
+ */
+function isSheetPath(path: string): boolean {
+  const lower: string = path.toLowerCase()
+  const dot: number = lower.lastIndexOf('.')
+  const slash: number = lower.lastIndexOf('/')
+  if (dot <= slash) {
+    return true
+  }
+  const extension: string = lower.substring(dot + 1)
+  return extension === 'csv' || extension === 'xls' || extension === 'xlsx' || extension === 'txt' ||
+    extension.length === 0
 }
 
 function pickFile() {
   uni.chooseFile({
     count: 1,
     type: 'all',
-    extension: ['.csv'],
+    extension: ['.csv', '.xls', '.xlsx', '.txt'],
     success: (res: { tempFilePaths?: string[]; tempFiles?: { path: string }[] }) => {
       const path: string = pickedPath(res)
       if (path.length === 0) {
         errorText.value = '没有拿到文件路径，请用系统文件管理器确认文件已下载到手机'
         return
       }
-      if (!isCsvPath(path)) {
-        errorText.value = '请选择 .csv 文件（当前选的是：' + path.substring(path.lastIndexOf('/') + 1) + '）'
+      if (!isSheetPath(path)) {
+        errorText.value =
+          '请选择 .csv / .xls / .xlsx 文件（当前选的是：' + path.substring(path.lastIndexOf('/') + 1) + '）'
         return
       }
       readFile(path)
@@ -111,17 +126,30 @@ async function readFile(path: string): Promise<void> {
     const files = createFileGateway()
     step = '读取文件'
     const bytes: Uint8Array = await files.read(path)
-    step = '解码文本（' + bytes.length.toString() + ' 字节）'
-    const text: string = utf8Decode(bytes)
-    step = '解析 CSV'
-    const table = parseCsv(text)
+    step = '检查格式（' + bytes.length.toString() + ' 字节）'
+    if (!isSupportedFile(bytes, path)) {
+      summary.value = null
+      sourceText.value = ''
+      errorText.value = '这个文件不是表格，请选择 .csv / .xls / .xlsx 文件'
+      return
+    }
+    step = '解析表格'
+    const parsed: SheetParseResult = parseSheetFile(bytes, path)
     step = '校验清单'
-    const built: ImportSummary = buildImport(table)
+    const built: ImportSummary = buildImport(parsed.table, parsed.headerRow)
     summary.value = built
     fileName.value = path.substring(path.lastIndexOf('/') + 1)
+    sourceText.value =
+      parsed.format.toUpperCase() +
+      '，共 ' +
+      parsed.table.headers.length.toString() +
+      ' 列，表头在第 ' +
+      parsed.headerRow.toString() +
+      ' 行'
     errorText.value = ''
   } catch (error) {
     summary.value = null
+    sourceText.value = ''
     errorText.value = step + ' 失败：' + error.toString()
   } finally {
     busy.value = false

@@ -1,0 +1,461 @@
+import type { CsvTable } from './types.uts'
+import { listEntries } from './zip-read.uts'
+import { readEntryText } from './zip-read.uts'
+import { attrOf, decodeXmlEntities, nextTag } from './xml.uts'
+import {
+  BUILTIN_DATE_FORMATS,
+  BUILTIN_TIME_FORMATS,
+  excelSerialToText,
+  formatCodeWithTime,
+  isDateFormatCode,
+  normalizeNewlines
+} from './text.uts'
+import type { XmlTag } from './xml.uts'
+
+/**
+ * xlsx（Office Open XML）解析：取第一个工作表，输出与原表一致的二维字符串网格。
+ *
+ * 只依赖 zip-read + xml 两个自己写的小模块，不引第三方库，三端行为一致。
+ * 单元格值一律按「Excel 显示的样子」转成字符串：
+ * 数字保留原始文本（不做浮点运算，避免 0.1+0.2 这类误差），
+ * 日期按 styles 判断后转成 YYYY-MM-DD（带时间的转 YYYY-MM-DD HH:mm），
+ * 布尔转 TRUE/FALSE，错误值保留 #N/A 原样。
+ */
+
+type CellStyle = {
+  isDate: boolean
+  withTime: boolean
+}
+
+function contains(values: number[], target: number): boolean {
+  return values.indexOf(target) >= 0
+}
+
+/** 解析 xl/styles.xml，返回「cellXfs 下标 → 是否日期 / 是否带时间」。 */
+function parseStyles(xml: string | null): CellStyle[] {
+  const styles: CellStyle[] = []
+  if (xml === null) {
+    return styles
+  }
+
+  // 自定义格式：numFmtId -> formatCode
+  const customIds: number[] = []
+  const customCodes: string[] = []
+  let pos: number = 0
+  while (true) {
+    const tag: XmlTag | null = nextTag(xml, pos)
+    if (tag === null) break
+    if (!tag.end && tag.name === 'numFmt') {
+      const id: string = attrOf(tag, 'numFmtId')
+      const code: string = attrOf(tag, 'formatCode')
+      if (id.length > 0) {
+        customIds.push(parseInt(id))
+        customCodes.push(code)
+      }
+    }
+    pos = tag.stop
+  }
+
+  // cellXfs 里的每个 xf 决定一种单元格格式
+  const start: number = xml.indexOf('<cellXfs')
+  if (start < 0) {
+    return styles
+  }
+  const end: number = xml.indexOf('</cellXfs>', start)
+  const block: string = end < 0 ? xml.substring(start) : xml.substring(start, end)
+  pos = 0
+  while (true) {
+    const tag: XmlTag | null = nextTag(block, pos)
+    if (tag === null) break
+    if (!tag.end && tag.name === 'xf') {
+      const idText: string = attrOf(tag, 'numFmtId')
+      const numFmtId: number = idText.length > 0 ? parseInt(idText) : 0
+      let isDate: boolean = contains(BUILTIN_DATE_FORMATS, numFmtId)
+      let withTime: boolean = contains(BUILTIN_TIME_FORMATS, numFmtId)
+      const custom: number = customIds.indexOf(numFmtId)
+      if (custom >= 0) {
+        isDate = isDateFormatCode(customCodes[custom])
+        withTime = formatCodeWithTime(customCodes[custom])
+      }
+      styles.push({ isDate, withTime } as CellStyle)
+    }
+    pos = tag.stop
+  }
+  return styles
+}
+
+/** 解析 xl/sharedStrings.xml，按 <si> 顺序给出字符串。 */
+function parseSharedStrings(xml: string | null): string[] {
+  const list: string[] = []
+  if (xml === null) {
+    return list
+  }
+  let pos: number = 0
+  let prevStop: number = 0
+  let buf: string = ''
+  let inSi: boolean = false
+  let inText: boolean = false
+  // <rPh> 是日文注音，里面的 <t> 不是单元格内容
+  let phonetic: number = 0
+
+  while (true) {
+    const tag: XmlTag | null = nextTag(xml, pos)
+    if (tag === null) break
+    if (inText) {
+      buf += decodeXmlEntities(xml.substring(prevStop, tag.start))
+    }
+    if (tag.name === 'si') {
+      if (tag.end) {
+        list.push(normalizeNewlines(buf))
+        buf = ''
+        inSi = false
+      } else if (tag.selfClose) {
+        // `<si/>` 是空字符串，也必须占一个索引位，否则后面所有 t="s" 的引用整体错位
+        list.push('')
+      } else {
+        inSi = true
+        buf = ''
+      }
+    } else if (tag.name === 'rPh') {
+      if (tag.end) {
+        phonetic -= 1
+      } else if (!tag.selfClose) {
+        phonetic += 1
+      }
+    } else if (tag.name === 't' && inSi) {
+      if (tag.end) {
+        inText = false
+      } else if (!tag.selfClose && phonetic === 0) {
+        inText = true
+      }
+    }
+    pos = tag.stop
+    prevStop = tag.stop
+  }
+  return list
+}
+
+/** 把 "AB12" 这种引用里的列名转成从 0 开始的列号，失败返回 -1。 */
+export function columnIndexFromRef(ref: string): number {
+  let index: number = 0
+  let letters: number = 0
+  for (let i: number = 0; i < ref.length; i++) {
+    const code: number = ref.charCodeAt(i)
+    if (code >= 65 && code <= 90) {
+      index = index * 26 + (code - 64)
+      letters += 1
+    } else if (code >= 97 && code <= 122) {
+      index = index * 26 + (code - 96)
+      letters += 1
+    } else {
+      break
+    }
+  }
+  if (letters === 0) {
+    return -1
+  }
+  return index - 1
+}
+
+/** 数字单元格保留原始文本；只有当它被识别成日期时才换算。 */
+function numberCellText(raw: string, style: CellStyle | null, date1904: boolean): string {
+  const trimmed: string = raw.trim()
+  if (style === null || !style.isDate || trimmed.length === 0) {
+    return trimmed
+  }
+  const serial: number = parseFloat(trimmed)
+  if (isNaN(serial)) {
+    return trimmed
+  }
+  return excelSerialToText(serial, date1904, style.withTime)
+}
+
+/**
+ * `t="d"` 的单元格直接存 ISO 8601 文本（2024-03-15T00:00:00）。
+ * 这类值不能走数字分支，否则 parseFloat 只取到 2024 会算成 1905 年。
+ */
+function isoDateText(raw: string): string {
+  const trimmed: string = raw.trim()
+  if (trimmed.length === 0) {
+    return ''
+  }
+  const marker: number = trimmed.indexOf('T')
+  if (marker < 0) {
+    return trimmed
+  }
+  const datePart: string = trimmed.substring(0, marker)
+  const timePart: string = trimmed.substring(marker + 1)
+  if (timePart.startsWith('00:00:00')) {
+    return datePart
+  }
+  return timePart.length >= 5 ? datePart + ' ' + timePart.substring(0, 5) : datePart
+}
+
+/** Excel 单表最多 16384 列（XFD），超出说明文件结构有问题。 */
+const MAX_COLUMNS: number = 16384
+
+/** 规整 OOXML 里的相对部件路径：去掉开头的 /，把 xl/ 前缀补齐。 */
+function resolvePart(target: string): string {
+  let path: string = target
+  if (path.startsWith('/')) {
+    path = path.substring(1)
+  }
+  if (path.startsWith('xl/')) {
+    return path
+  }
+  if (path.indexOf('/') < 0 || !path.startsWith('worksheets/')) {
+    return 'xl/' + path
+  }
+  return 'xl/' + path
+}
+
+/**
+ * 找第一个工作表在压缩包里的路径。
+ *
+ * 顺序以 workbook.xml 里 `<sheets>` 的先后为准，而不是 sheetN 的编号 ——
+ * 用户拖动过工作表、删过表再重存时，逻辑上的第一张表可能是 sheet3.xml，
+ * 按编号取会静默读错表。rels 缺失时退回按编号取最小的。
+ */
+function firstWorksheetPath(entries: { name: string }[], sheetParts: string[]): string {
+  for (let i: number = 0; i < sheetParts.length; i++) {
+    const wanted: string = sheetParts[i]
+    for (let j: number = 0; j < entries.length; j++) {
+      if (entries[j].name === wanted) {
+        return wanted
+      }
+    }
+  }
+
+  let best: string = ''
+  let bestIndex: number = 0
+  for (let i: number = 0; i < entries.length; i++) {
+    const name: string = entries[i].name
+    if (!name.startsWith('xl/worksheets/') || !name.endsWith('.xml')) {
+      continue
+    }
+    const stem: string = name.substring('xl/worksheets/'.length, name.length - 4)
+    if (!stem.startsWith('sheet')) {
+      continue
+    }
+    const num: number = parseInt(stem.substring(5))
+    if (isNaN(num)) {
+      continue
+    }
+    if (best.length === 0 || num < bestIndex) {
+      best = name
+      bestIndex = num
+    }
+  }
+  return best
+}
+
+/**
+ * 按 workbook.xml 的 `<sheets>` 顺序，把第一个 sheet 的 r:id 换成实际部件路径。
+ * 拿不到 rels 时返回空数组，调用方退回按编号猜。
+ */
+function orderedSheetParts(workbookXml: string | null, relsXml: string | null): string[] {
+  const parts: string[] = []
+  if (workbookXml === null || relsXml === null) {
+    return parts
+  }
+
+  // rels：rId -> Target
+  const relIds: string[] = []
+  const relTargets: string[] = []
+  let pos: number = 0
+  while (true) {
+    const tag: XmlTag | null = nextTag(relsXml, pos)
+    if (tag === null) break
+    if (!tag.end && tag.name === 'Relationship') {
+      relIds.push(attrOf(tag, 'Id'))
+      relTargets.push(attrOf(tag, 'Target'))
+    }
+    pos = tag.stop
+  }
+
+  // sheets：按出现顺序的 r:id
+  pos = 0
+  while (true) {
+    const tag: XmlTag | null = nextTag(workbookXml, pos)
+    if (tag === null) break
+    if (!tag.end && tag.name === 'sheet') {
+      const rid: string = attrOf(tag, 'id')
+      const index: number = relIds.indexOf(rid)
+      if (index >= 0 && relTargets[index].length > 0) {
+        parts.push(resolvePart(relTargets[index]))
+      }
+    }
+    pos = tag.stop
+  }
+  return parts
+}
+
+/** workbook.xml 里写了 1904 日期系统时返回 true。 */
+function isDate1904(xml: string | null): boolean {
+  if (xml === null) {
+    return false
+  }
+  let pos: number = 0
+  while (true) {
+    const tag: XmlTag | null = nextTag(xml, pos)
+    if (tag === null) {
+      return false
+    }
+    if (!tag.end && tag.name === 'workbookPr') {
+      const value: string = attrOf(tag, 'date1904')
+      return value === '1' || value === 'true'
+    }
+    pos = tag.stop
+  }
+}
+
+/** 解析 xlsx 的第一个工作表。表格为空时返回空表。 */
+export function parseXlsx(bytes: Uint8Array): CsvTable {
+  const entries = listEntries(bytes)
+  const sharedXml: string | null = readEntryText(bytes, 'xl/sharedStrings.xml')
+  const stylesXml: string | null = readEntryText(bytes, 'xl/styles.xml')
+  const workbookXml: string | null = readEntryText(bytes, 'xl/workbook.xml')
+  const workbookRels: string | null = readEntryText(bytes, 'xl/_rels/workbook.xml.rels')
+  const sheetParts: string[] = orderedSheetParts(workbookXml, workbookRels)
+  const sheetPath: string = firstWorksheetPath(entries, sheetParts)
+  if (sheetPath.length === 0) {
+    throw new Error('xlsx 里找不到工作表')
+  }
+  const sheetXml: string | null = readEntryText(bytes, sheetPath)
+  if (sheetXml === null) {
+    throw new Error('xlsx 工作表读取失败：' + sheetPath)
+  }
+
+  const shared: string[] = parseSharedStrings(sharedXml)
+  const styles: CellStyle[] = parseStyles(stylesXml)
+  const date1904: boolean = isDate1904(workbookXml)
+
+  const grid: string[][] = []
+  let row: string[] = []
+  let inRow: boolean = false
+  let cellCol: number = -1
+  let cellType: string = ''
+  let cellStyle: CellStyle | null = null
+  let valueText: string = ''
+  let inlineText: string = ''
+  let captureValue: boolean = false
+  let captureInline: boolean = false
+  let inCell: boolean = false
+  let prevStop: number = 0
+  let pos: number = 0
+
+  while (true) {
+    const tag: XmlTag | null = nextTag(sheetXml, pos)
+    if (tag === null) break
+    if (captureValue) {
+      valueText += decodeXmlEntities(sheetXml.substring(prevStop, tag.start))
+    } else if (captureInline) {
+      inlineText += decodeXmlEntities(sheetXml.substring(prevStop, tag.start))
+    }
+
+    if (tag.name === 'row') {
+      if (tag.end) {
+        if (inRow) {
+          while (row.length > 0 && row[row.length - 1] === '') {
+            row.pop()
+          }
+          if (row.length > 0) {
+            grid.push(row)
+          }
+          row = []
+          inRow = false
+        }
+      } else if (!tag.selfClose) {
+        inRow = true
+        row = []
+      }
+    } else if (tag.name === 'c') {
+      if (tag.end) {
+        if (inCell) {
+          let text: string = ''
+          if (cellType === 's') {
+            const index: number = parseInt(valueText.trim())
+            text = isNaN(index) || index < 0 || index >= shared.length ? '' : shared[index]
+          } else if (cellType === 'inlineStr') {
+            text = normalizeNewlines(inlineText)
+          } else if (cellType === 'b') {
+            text = valueText.trim() === '1' ? 'TRUE' : 'FALSE'
+          } else if (cellType === 'e') {
+            text = valueText.trim()
+          } else if (cellType === 'str') {
+            text = normalizeNewlines(valueText)
+          } else if (cellType === 'd') {
+            text = isoDateText(valueText)
+          } else {
+            text = numberCellText(valueText, cellStyle, date1904)
+          }
+          if (cellCol >= MAX_COLUMNS) {
+            throw new Error('工作表列号超出范围（' + cellCol.toString() + '），文件可能已损坏')
+          }
+          while (row.length < cellCol) {
+            row.push('')
+          }
+          row[cellCol] = text
+          inCell = false
+        }
+      } else if (!tag.selfClose) {
+        const ref: string = attrOf(tag, 'r')
+        cellCol = ref.length > 0 ? columnIndexFromRef(ref) : row.length
+        if (cellCol < 0) {
+          cellCol = row.length
+        }
+        cellType = attrOf(tag, 't')
+        const styleText: string = attrOf(tag, 's')
+        const styleIndex: number = styleText.length > 0 ? parseInt(styleText) : -1
+        cellStyle = styleIndex >= 0 && styleIndex < styles.length ? styles[styleIndex] : null
+        valueText = ''
+        inlineText = ''
+        inCell = true
+      } else {
+        // 自闭合的空单元格：只是占位，值算空串
+        const ref: string = attrOf(tag, 'r')
+        const col: number = ref.length > 0 ? columnIndexFromRef(ref) : row.length
+        if (inRow && col >= 0) {
+          while (row.length < col) {
+            row.push('')
+          }
+          row[col] = ''
+        }
+      }
+    } else if (tag.name === 'v') {
+      captureValue = !tag.end && !tag.selfClose
+    } else if (tag.name === 'is') {
+      // inlineStr 容器，内容在 <t> 里
+    } else if (tag.name === 't' && inCell && cellType === 'inlineStr') {
+      captureInline = !tag.end && !tag.selfClose
+    }
+
+    pos = tag.stop
+    prevStop = tag.stop
+  }
+
+  if (grid.length === 0) {
+    return { headers: [], rows: [] } as CsvTable
+  }
+  const headers: string[] = grid[0]
+  let width: number = headers.length
+  for (let i: number = 1; i < grid.length; i++) {
+    if (grid[i].length > width) {
+      width = grid[i].length
+    }
+  }
+  // 每行补齐到同样宽度：尾部空单元格在 Excel 里存在但不写 <c>，
+  // 补齐后下游按列名取值不会错位。
+  while (headers.length < width) {
+    headers.push('')
+  }
+  const rows: string[][] = []
+  for (let i: number = 1; i < grid.length; i++) {
+    const source: string[] = grid[i]
+    while (source.length < width) {
+      source.push('')
+    }
+    rows.push(source)
+  }
+  return { headers, rows } as CsvTable
+}

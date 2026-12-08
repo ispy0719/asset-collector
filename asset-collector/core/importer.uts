@@ -68,7 +68,12 @@ function buildFields(headers: string[], row: string[]): Record<string, string> {
   return fields
 }
 
-export function buildImport(table: CsvTable): ImportSummary {
+/**
+ * headerRow 是表头在文件里的行号（从 1 开始）。
+ * 台账顶部常有标题行，表头不在第 1 行时，异常提示的行号要跟着偏移，
+ * 否则用户对照 Excel 会找错行。
+ */
+export function buildImport(table: CsvTable, headerRow: number = 1): ImportSummary {
   const headers: string[] = table.headers
   const missing: string[] = []
   for (let i: number = 0; i < REQUIRED_COLUMNS.length; i++) {
@@ -89,8 +94,9 @@ export function buildImport(table: CsvTable): ImportSummary {
   let emptyCodes: number = 0
   let validCodes: number = 0
 
+  const offset: number = headerRow > 0 ? headerRow : 1
   for (let r: number = 0; r < table.rows.length; r++) {
-    const importRow: number = r + 2
+    const importRow: number = r + offset + 1
     const fields: Record<string, string> = buildFields(headers, table.rows[r])
     const code: string = normalizeCode(fields['财政编号'])
     const asset: ImportedAsset = { importRow, fields, code }

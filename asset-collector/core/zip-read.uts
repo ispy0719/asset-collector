@@ -1,0 +1,153 @@
+import { inflateRaw } from './inflate.uts'
+import { utf8Decode } from './zip-store.uts'
+
+/**
+ * 只读 ZIP 解析：够解析 xlsx 用。
+ *
+ * 支持：中央目录定位（不做全文件扫描）、store(0) / deflate(8) 两种压缩方式、
+ * 文件名 UTF-8。不支持：加密、zip64、分卷。台账文件不会碰到后者，
+ * 遇到就明确报错而不是解出错数据。
+ */
+
+const EOCD_SIGNATURE: number = 0x06054b50
+const CENTRAL_SIGNATURE: number = 0x02014b50
+const LOCAL_SIGNATURE: number = 0x04034b50
+
+/**
+ * 单个条目的解压上限。
+ * 中央目录里的 uncompressedSize 是文件自己声明的，不能直接拿去预分配内存——
+ * 一个几十字节的畸形 zip 就能声明 4GB，真机上直接 OOM。
+ */
+export const MAX_ENTRY_BYTES: number = 64 * 1024 * 1024
+
+export type ZipEntryInfo = {
+  name: string
+  method: number
+  compressedSize: number
+  uncompressedSize: number
+  localOffset: number
+  flags: number
+}
+
+function u16(bytes: Uint8Array, offset: number): number {
+  return bytes[offset] | (bytes[offset + 1] << 8)
+}
+
+function u32(bytes: Uint8Array, offset: number): number {
+  return (
+    (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0
+  )
+}
+
+/** 从尾部往前找 EOCD。末尾最多 22 + 65535 字节的注释，所以只扫这段。 */
+function findEocd(bytes: Uint8Array): number {
+  const minPos: number = bytes.length - 22 - 65535
+  let pos: number = bytes.length - 22
+  while (pos >= 0 && pos >= minPos) {
+    if (u32(bytes, pos) === EOCD_SIGNATURE) {
+      const commentLength: number = u16(bytes, pos + 20)
+      if (pos + 22 + commentLength === bytes.length) {
+        return pos
+      }
+    }
+    pos -= 1
+  }
+  return -1
+}
+
+/** 列出中央目录里的所有条目。 */
+export function listEntries(bytes: Uint8Array): ZipEntryInfo[] {
+  const eocd: number = findEocd(bytes)
+  if (eocd < 0) {
+    throw new Error('不是有效的 ZIP 文件（找不到中央目录）')
+  }
+  const count: number = u16(bytes, eocd + 10)
+  const cdOffset: number = u32(bytes, eocd + 16)
+  if (count === 0xffff || cdOffset === 0xffffffff) {
+    throw new Error('暂不支持 zip64 格式的压缩包')
+  }
+
+  const entries: ZipEntryInfo[] = []
+  let pos: number = cdOffset
+  for (let i: number = 0; i < count; i++) {
+    if (pos + 46 > bytes.length || u32(bytes, pos) !== CENTRAL_SIGNATURE) {
+      throw new Error('ZIP 中央目录损坏')
+    }
+    const method: number = u16(bytes, pos + 10)
+    const flags: number = u16(bytes, pos + 8)
+    const compressedSize: number = u32(bytes, pos + 20)
+    const uncompressedSize: number = u32(bytes, pos + 24)
+    const nameLength: number = u16(bytes, pos + 28)
+    const extraLength: number = u16(bytes, pos + 30)
+    const commentLength: number = u16(bytes, pos + 32)
+    const localOffset: number = u32(bytes, pos + 42)
+    const name: string = utf8Decode(bytes.subarray(pos + 46, pos + 46 + nameLength))
+    entries.push({
+      name,
+      method,
+      compressedSize,
+      uncompressedSize,
+      localOffset,
+      flags
+    } as ZipEntryInfo)
+    pos += 46 + nameLength + extraLength + commentLength
+  }
+  return entries
+}
+
+/** 读出单个条目的原始字节（已解压）。条目不存在返回 null。 */
+export function readEntry(bytes: Uint8Array, name: string): Uint8Array | null {
+  const entries: ZipEntryInfo[] = listEntries(bytes)
+  let hit: ZipEntryInfo | null = null
+  for (let i: number = 0; i < entries.length; i++) {
+    if (entries[i].name === name) {
+      hit = entries[i]
+      break
+    }
+  }
+  if (hit === null) {
+    return null
+  }
+  // general purpose flag 的 bit0 表示条目已加密，这时解出来只会是乱码
+  if ((hit.flags & 0x01) !== 0) {
+    throw new Error('压缩包里的文件已加密，无法读取：' + name)
+  }
+  if (hit.uncompressedSize > MAX_ENTRY_BYTES) {
+    throw new Error(
+      '压缩包里的文件解压后超过 ' +
+        Math.floor(MAX_ENTRY_BYTES / 1048576).toString() +
+        'MB，暂时不支持：' +
+        name
+    )
+  }
+
+  const local: number = hit.localOffset
+  if (local + 30 > bytes.length || u32(bytes, local) !== LOCAL_SIGNATURE) {
+    throw new Error('ZIP 条目头损坏：' + name)
+  }
+  const nameLength: number = u16(bytes, local + 26)
+  const extraLength: number = u16(bytes, local + 28)
+  const start: number = local + 30 + nameLength + extraLength
+  const end: number = start + hit.compressedSize
+  if (end > bytes.length) {
+    throw new Error('ZIP 条目数据超出文件末尾：' + name)
+  }
+  const raw: Uint8Array = bytes.subarray(start, end)
+
+  if (hit.method === 0) {
+    return raw.slice()
+  }
+  if (hit.method === 8) {
+    return inflateRaw(raw, hit.uncompressedSize)
+  }
+  throw new Error('ZIP 条目使用了不支持的压缩方式（' + hit.method.toString() + '）：' + name)
+}
+
+/** 读出条目并当 UTF-8 文本返回；条目不存在返回 null。 */
+export function readEntryText(bytes: Uint8Array, name: string): string | null {
+  const data: Uint8Array | null = readEntry(bytes, name)
+  if (data === null) {
+    return null
+  }
+  return utf8Decode(data)
+}
