@@ -5,11 +5,9 @@ unpackage/
 tools/__pycache__/
 tests/__pycache__/
 __pycache__/
-tests/fixtures/packages/
 tests/fixtures/merge_out/
-*.log
-.DS_Store
 tests/.tmp/
 .tmp-run/
-.tmp-run/
+*.log
+.DS_Store
 .workbuddy/

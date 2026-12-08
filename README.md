@@ -1,0 +1,89 @@
+# 财政资产采集器（uni-app x 三端）
+
+离线扫码拍照采集器：导入 23 列资产清单 → 扫二维码读取财政编号 → 显示并修改常用字段 → 拍照 → 导出 ZIP 发到微信 → 电脑端合并。
+
+覆盖平台：Android、iOS、HarmonyOS NEXT（uni-app x 一套代码）。
+
+## 目录结构
+
+```text
+asset-collector/
+  App.uvue  main.uts  pages.json  manifest.json  uni.scss
+  core/        纯逻辑，全部可单测，不直接调用 uni.*
+    csv.uts             RFC 4180 解析（BOM、引号逗号、引号换行、CRLF）
+    importer.uts        23 列映射、导入行号、空编号/重复编号异常
+    matcher.uts         扫码结果提取与财政编号匹配（重复编号返回全部候选）
+    fields.uts          只读/可编辑字段规则、变更记录生成
+    store.uts           本地状态、人员代号校验、照片与变更追加
+    session.uts         页面共享会话与状态序列化
+    csv-export.uts      五个导出 CSV（UTF-8 BOM、RFC 4180 转义）
+    photos.uts          照片命名与序号递增
+    zip-store.uts       零依赖 ZIP 写入（method 0）与 UTF-8 编解码
+    export-package.uts  导出包组装与 500 条自动拆包
+    platform.uts        文件/分享/相机接口定义与导出编排
+    view-models.uts     首页统计、候选行、记录行、字段行
+    records-view.uts    记录筛选、人员代号校验
+  platform/
+    uni-adapters.uts    uni API → Promise 适配（唯一平台耦合层）
+    persist.uts         状态读写与归档
+    photo-store.uts     拍照后立即落盘
+  pages/ index import scan asset records settings
+  components/ AssetField CandidateRow SummaryBar
+tools/merge_offline.py  电脑端合并脚本（仅标准库）
+tests/                  162 个 Vitest 用例 + 13 个 Python 用例
+docs/                   设计文档、实施计划、使用说明
+```
+
+## 本地验证
+
+```bash
+npm install
+npm test          # 162 个用例
+npm run test:py   # 13 个用例
+npm run test:all
+```
+
+合并脚本样例（使用仓库内合成数据，不含真实资产）：
+
+```bash
+python tools/merge_offline.py \
+  --baseline tests/fixtures/assets-source.csv \
+  --packages tests/fixtures/packages \
+  --out tests/fixtures/merge_out
+```
+
+## 已验证
+
+- CSV 解析：BOM、引号内逗号/换行、CRLF、末尾空行、空单元格不 trim。
+- 导入：23 列按列名映射、导入行号从 2 起算、空编号与重复编号统计、缺列报错。
+- 字段：14 个只读 + 9 个可编辑，改回原值不产生变更记录，只读字段写入报错。
+- 照片命名：唯一编号 `编号_01.jpg`，重复编号追加资产编号或行号，序号不复用。
+- ZIP：手工写出的包能被 Python `zipfile.testzip()` 通过，二进制字节一致，中文文件名正常。
+- 导出包：5 个 CSV + 照片；501 条采集自动拆成 500/1 两包，各包只带自己的行与照片。
+- 分享：先全部落盘再分享；用户取消分享时 ZIP 仍在，可重发。
+- 合并脚本：不同字段合并、同字段冲突不覆盖、同值不冲突、无照片记漏采、清单外汇总、同人取最新包、双人照片分目录不覆盖、支持 ZIP 包。
+- 真实基准清单端到端：用 `信息资产（新）xlsx(1).xlsx` 导出的 1616 行 CSV 跑过合并，输出 1616 行、29 列（23 原列 + 5 采集列 + 导入行号），列序未错位。
+
+## 尚未验证（阻塞项）
+
+本机没有移动端构建工具，以下都没有实际产物，不能声称 APK/HAP/IPA 可用：
+
+- 未安装 **HBuilderX**：无法编译 uni-app x 工程、无法校验 `.uvue`/`.uts` 语法与组件属性。
+- 未安装 **DevEco Studio + HarmonyOS SDK**：无法产出 HAP。
+- 未安装 **Android SDK / Android Studio**：无法产出 APK。
+- 本机是 Windows，且无 Apple 证书：无法产出 IPA，需 macOS 或云打包。
+
+首次在 HBuilderX 打开工程时，需要按当前 SDK 版本核对这些平台接口的签名与可用性：
+
+1. `uni.getFileSystemManager()` 的 `writeFile/readFile/access/unlink` 参数形式。
+2. `uni.shareWithSystem({ type: 'file', filePaths, summary })` 是否在当前版本支持文件分享。
+3. `uni.chooseFile` 在 App 端选择 CSV 的能力；若不可用，需改为「微信发送到手机后用文件管理器分享给本 App」或改用系统文件选择插件。
+4. `uni.env.USER_DATA_PATH` 在鸿蒙端的取值。
+5. uvue 组件语法：`<script setup lang="uts">`、`v-model`、`:disabled`、`@click.stop`、`switch @change` 的事件载荷。
+6. 若 HBuilderX 报 `Record<string, string>` 或 map/`Map.forEach` 不支持，需要把字段存储改为 UTS 支持的写法（集中在 `core/importer.uts`、`core/fields.uts`、`core/csv-export.uts` 三处）。
+
+## 数据与隐私
+
+- 全部数据只写 App 沙箱，不联网、不上传、不接微信 SDK。
+- 导出的 ZIP 由用户自己通过微信发送；电脑端合并脚本只在本地读写。
+- 仓库内 `tests/fixtures` 全部是合成数据，未包含真实资产清单。
