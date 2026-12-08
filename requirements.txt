@@ -1,0 +1,7 @@
+# Python 侧脚本依赖（tools/ 下的导入 CSV、二维码标签生成需要）
+# 合并脚本 merge_offline.py 只用标准库，无需安装任何东西。
+# 安装：python -m pip install -r requirements.txt
+
+qrcode>=7.4
+Pillow>=10.0
+openpyxl>=3.1

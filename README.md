@@ -4,6 +4,67 @@
 
 覆盖平台：Android、iOS、HarmonyOS NEXT（uni-app x 一套代码）。
 
+## 快速开始（新机器首次）
+
+### 0. 前置依赖
+
+| 用途 | 组件 | 本机实测通过的版本 | 是否必需 |
+| --- | --- | --- | --- |
+| 静态检查 + 全部测试 | Node.js | v22.23.4（≥ 18） | 必需 |
+| 导入 CSV / 标签 / 合并脚本 | Python | 3.13.14（≥ 3.10） | 必需 |
+| 编译 uni-app x 工程、产出 HAP | HBuilderX（需带 `launcher-harmony` 插件） | 5.38.2026113003 | 仅构建 App |
+| ArkTS 编译与签名 | DevEco Studio + HarmonyOS SDK | 26.0.0.865 / SDK 26.0.0.105（API 26） | 仅构建 App |
+
+HBuilderX 和 DevEco 只决定「能不能出包」，不影响跑测试。只想改逻辑、跑用例，装 Node + Python 就够。
+
+`launcher-harmony` 不是 HBuilderX 标准版自带，首次执行鸿蒙编译时才会下载；重装 HBuilderX 后要重新装一次：
+
+```bash
+C:/Users/ASUS/Apps/HBuilderX/cli.exe installPlugin --name launcher-harmony
+```
+
+### 1. 克隆并装依赖
+
+```bash
+git clone https://github.com/ispy0719/asset-collector.git
+cd asset-collector
+npm install
+python -m pip install -r requirements.txt
+```
+
+`out/`、`node_modules/`、`unpackage/` 都没有入库，clone 下来是干净的源码树，**所有产物都要本地重新生成**（换机器后 `out/` 里不会有现成的标签图、导入 CSV 和 HAP）。
+
+### 2. 先验证环境
+
+```bash
+npm run verify   # 静态检查 + 180 个 Vitest + 53 个 Python 用例
+```
+
+要看到 300 来号用例全绿才算环境正常。这一步不过就别急着构建，先看报错。
+
+### 3. 生成采集要用的数据
+
+```bash
+# 源表 → App 导入用的 23 列 CSV（顺带出待补编号 / 重复编号 / 导入报告）
+python tools/make_import_csv.py --source "信息资产（新）xlsx(1).xlsx" --out out/import
+
+# 按财政编号批量出二维码标签（含 PDF、核对表、打印进度）
+python tools/gen_qrcode_labels.py --source "信息资产（新）xlsx(1).xlsx" --out out/labels
+```
+
+`--source` 支持 `.xlsx` 和 `.csv`；写 xlsx 需要 openpyxl，写 csv 只要标准库。
+
+### 4. 出安装包（可选）
+
+```bash
+python tools/build_harmony_hap.py            # 一次性构建，不留中间工程
+python tools/build_harmony_hap.py --keep-project   # 保留工程，便于在 DevEco 里打开签名
+```
+
+产物 `out/hap/财政资产采集-0.1.0-unsigned.hap`，约 13.2 MB。**未签名装不上真机**，签名只能在 DevEco Studio 里用华为账号做。构建原理、模板选择等三个已知坑、签名步骤，全在 [docs/鸿蒙构建说明.md](docs/鸿蒙构建说明.md)。
+
+Android 没有命令行脚本，只能走 HBuilderX 界面「发行 → 原生 App-云打包」，或自备 Android SDK 本地打包。
+
 ## 目录结构
 
 ```text
@@ -32,15 +93,18 @@ asset-collector/
 tools/make_import_csv.py  源表 → App 导入用 23 列 CSV，另出待补编号/重复编号清单（仅标准库 + openpyxl）
 tools/merge_offline.py  电脑端合并脚本（仅标准库）
 tools/gen_qrcode_labels.py  按财政编号批量生成二维码标签（qrcode + Pillow，PDF 自写）
+tools/build_harmony_hap.py  命令行构建鸿蒙 HAP（编译 → 套模板 → hvigor assembleHap）
 tools/verify_qr.mjs         用独立解码器 jsQR 回读二维码图片，核对内容
 tests/                  180 个 Vitest 用例 + 53 个 Python 用例 + 1 个 jsdom 核对表用例
-docs/                   设计文档、实施计划、使用说明
+docs/                   设计文档、实施计划、使用说明、鸿蒙构建说明
+requirements.txt        Python 侧第三方依赖（qrcode / Pillow / openpyxl）
 ```
 
 ## 本地验证
 
+依赖安装见上文「快速开始」，这里只列命令：
+
 ```bash
-npm install
 npm run verify    # 静态检查 + 全部测试
 npm run check     # 19 个 .uts 按 TS 解析、10 个 .uvue 脚本块解析、view 标签配对、路由文件存在
 npm test          # 180 个用例
@@ -118,20 +182,26 @@ python tools/merge_offline.py \
 - 打印进度：按 200 张一批拆成 7 个批次共 1241 页；回填 1-200 后进度 16.1%、下一张 201；再跑 `--only-unprinted` 输出 1041 页且首页就是第 201 张、不含已打的第 1 张；重新生成不覆盖已打印状态；`--limit` 与 `--only-unprinted` 都不改序号。
 - 核对表交互：jsdom 真实执行页面脚本，1241 行渲染、勾选写 localStorage、只看未打印、按编号搜索定位、批量标记、计数同步全部通过。
 
-## 尚未验证（阻塞项）
+## 构建状态
 
-本机没有移动端构建工具，以下都没有实际产物，不能声称 APK/HAP/IPA 可用：
+已实测的和没跑过的一律分开写，不把没跑过的当成能用的。
 
-- 未安装 **HBuilderX**：无法编译 uni-app x 工程、无法校验 `.uvue`/`.uts` 语法与组件属性。
-- 未安装 **DevEco Studio + HarmonyOS SDK**：无法产出 HAP。
-- 未安装 **Android SDK / Android Studio**：无法产出 APK。
-- 本机是 Windows，且无 Apple 证书：无法产出 IPA，需 macOS 或云打包。
+| 目标 | 状态 | 依据 / 阻塞点 |
+| --- | --- | --- |
+| 鸿蒙 HAP | ✅ 已产出 | `out/hap/财政资产采集-0.1.0-unsigned.hap`，13.2 MB，77 条目，bundleName `uni.uniappx.aef491b`，minAPI 14 / targetAPI 20，权限 CAMERA + INTERNET |
+| uni-app x 编译 | ✅ 通过 | HBuilderX 5.38 编译器 VDOM 模式，产物 import `@dcloudio/uni-app-x-runtime`，套 `project-x.zip` 模板 |
+| 鸿蒙真机安装 | ❌ 未验证 | 未签名包装不上。签名需 DevEco 登录**华为账号** + 手机开 USB 调试连电脑，然后在 File → Project Structure → Signing Configs 勾 Automatically generate signature |
+| 扫码 / 拍照 / 微信分享 | ❌ 未实机验证 | 依赖真机硬件与外部分享面板，模拟不出来 |
+| Android APK | ❌ 未产出 | 本机未装 Android SDK / Studio，且没有命令行打包脚本 |
+| iOS IPA | ❌ 无法产出 | Windows 环境 + 无 Apple 证书，需 macOS 或云打包 |
 
-首次在 HBuilderX 打开工程时，仍需人工核对的部分：
+编译期踩到的坑已经修完并有记录（`.uvue` 只支持 class 选择器不支持 `page {}`、bundleName 必须三段、编译产物必须放 `resfile/uni-app-x/apps/HBuilder/www/`、改过 `build-profile.json5` 后必须删 `entry/build`），细节见 `docs/鸿蒙构建说明.md`。
 
-1. uvue 组件语法：`<script setup lang="uts">`、`v-model`、`:disabled`、`@click.stop`、`switch @change` 的事件载荷。
-2. 若 HBuilderX 报 `Record<string, string>` 或 `Map.forEach` 不支持，需要把字段存储改为 UTS 支持的写法（集中在 `core/importer.uts`、`core/fields.uts`、`core/csv-export.uts` 三处）。
-3. 鸿蒙真机上的拍照与文件分享实机表现（模拟不出来）。
+装上真机后仍要看的三件事：
+
+1. uvue 组件的运行时行为：`v-model`、`:disabled`、`@click.stop`、`switch @change` 的事件载荷在真机上的实际表现（编译通过不等于行为正确）。
+2. 鸿蒙上的 `chooseFile` 能否正常拿到 CSV 路径 —— Android 只回 `tempFiles[].path`、`extension` 过滤仅鸿蒙生效，这两条差异代码已兼容，但没真机验证过。
+3. 拍照落盘与大图 ZIP 打包在低端机上的耗时和内存表现。
 
 ### 已按官方文档核对并修正的平台接口
 
