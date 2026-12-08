@@ -33,7 +33,7 @@ tools/make_import_csv.py  源表 → App 导入用 23 列 CSV，另出待补编�
 tools/merge_offline.py  电脑端合并脚本（仅标准库）
 tools/gen_qrcode_labels.py  按财政编号批量生成二维码标签（qrcode + Pillow，PDF 自写）
 tools/verify_qr.mjs         用独立解码器 jsQR 回读二维码图片，核对内容
-tests/                  172 个 Vitest 用例 + 53 个 Python 用例 + 1 个 jsdom 核对表用例
+tests/                  180 个 Vitest 用例 + 53 个 Python 用例 + 1 个 jsdom 核对表用例
 docs/                   设计文档、实施计划、使用说明
 ```
 
@@ -43,7 +43,7 @@ docs/                   设计文档、实施计划、使用说明
 npm install
 npm run verify    # 静态检查 + 全部测试
 npm run check     # 19 个 .uts 按 TS 解析、10 个 .uvue 脚本块解析、view 标签配对、路由文件存在
-npm test          # 172 个用例
+npm test          # 180 个用例
 npm run test:py   # 53 个用例（合并脚本 13 + 标签生成 29 + 导入文件生成 11）
 npm run test:all  # 两个测试套件
 npm run verify:qr -- out/labels                              # 回读二维码
@@ -127,14 +127,26 @@ python tools/merge_offline.py \
 - 未安装 **Android SDK / Android Studio**：无法产出 APK。
 - 本机是 Windows，且无 Apple 证书：无法产出 IPA，需 macOS 或云打包。
 
-首次在 HBuilderX 打开工程时，需要按当前 SDK 版本核对这些平台接口的签名与可用性：
+首次在 HBuilderX 打开工程时，仍需人工核对的部分：
 
-1. `uni.getFileSystemManager()` 的 `writeFile/readFile/access/unlink` 参数形式。
-2. `uni.shareWithSystem({ type: 'file', filePaths, summary })` 是否在当前版本支持文件分享。
-3. `uni.chooseFile` 在 App 端选择 CSV 的能力；若不可用，需改为「微信发送到手机后用文件管理器分享给本 App」或改用系统文件选择插件。
-4. `uni.env.USER_DATA_PATH` 在鸿蒙端的取值。
-5. uvue 组件语法：`<script setup lang="uts">`、`v-model`、`:disabled`、`@click.stop`、`switch @change` 的事件载荷。
-6. 若 HBuilderX 报 `Record<string, string>` 或 map/`Map.forEach` 不支持，需要把字段存储改为 UTS 支持的写法（集中在 `core/importer.uts`、`core/fields.uts`、`core/csv-export.uts` 三处）。
+1. uvue 组件语法：`<script setup lang="uts">`、`v-model`、`:disabled`、`@click.stop`、`switch @change` 的事件载荷。
+2. 若 HBuilderX 报 `Record<string, string>` 或 `Map.forEach` 不支持，需要把字段存储改为 UTS 支持的写法（集中在 `core/importer.uts`、`core/fields.uts`、`core/csv-export.uts` 三处）。
+3. 鸿蒙真机上的拍照与文件分享实机表现（模拟不出来）。
+
+### 已按官方文档核对并修正的平台接口
+
+查的是 uni-app x 官方 API 文档（doc.dcloud.net.cn/uni-app-x），不是凭记忆：
+
+| 接口 | 文档结论 | 代码处置 |
+| --- | --- | --- |
+| `uni.getFileSystemManager()` | app 端可用，部分方法（`access`/`readFile`/`writeFile`/`unlink`）标注 HarmonyOS 起 HBuilderX 4.51 | 继续使用；无鸿蒙专属分支 |
+| `readFile` 返回 `data` | 类型是 `string \| ArrayBuffer`（Android 4.31 / iOS 4.61 起支持二进制），不传 `encoding` 才返回 ArrayBuffer | 回调按联合类型接收，读后 `as ArrayBuffer` 转字节数组 |
+| `uni.shareWithSystem({ type:'file', filePaths })` | 支持 Android 4.33 / iOS 4.33 / **HarmonyOS 4.61** | 鸿蒙分享要求 HBuilderX ≥ 4.61；低于此版本需升级 |
+| 分享取消错误码 `1310600` | 官方错误码表：1310600 取消分享，1310606 文件不存在 | 取消转成 `SHARE_CANCELLED:` 前缀（可重试、不报错），其余按失败上报并保留 ZIP |
+| `uni.chooseFile` | Android 4.51 / iOS 4.61 / HarmonyOS 4.61；**Android 不返回 `tempFilePaths`**，只能读 `tempFiles[].path`；`extension` 后缀过滤**仅 Harmony 生效** | 两种返回都读，谁有值用谁；选完再自己校验 `.csv` 后缀，非 CSV 直接提示 |
+| `uni.env.USER_DATA_PATH` | 存在，即应用沙箱「用户文件目录（files）」 | 作为 `sandboxRoot()` 使用 |
+
+上一版代码有两处真实缺陷，已修并有测试覆盖：用户取消分享被当成导出失败（现在区分取消与失败）；安卓上 `tempFilePaths` 为空导致“没有拿到文件路径”（现在回退到 `tempFiles[].path`）。
 
 ## 数据与隐私
 

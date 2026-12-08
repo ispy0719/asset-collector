@@ -2,7 +2,7 @@
   <view class="page">
     <view class="card">
       <text class="title">导入资产清单</text>
-      <text class="hint">在电脑上把资产表另存为「CSV UTF-8（逗号分隔）」，传到手机后在这里选择。App 只读 CSV，不直接解析 xlsx。</text>
+      <text class="hint">在电脑上用工具脚本生成「资产清单_导入.csv」，传到手机后在这里选择。App 只读 CSV，不直接解析 xlsx。</text>
       <button class="primary" :disabled="busy" @click="pickFile">选择 CSV 文件</button>
       <text v-if="fileName.length > 0" class="file">已选择：{{ fileName }}</text>
       <text v-if="errorText.length > 0" class="error">{{ errorText }}</text>
@@ -58,17 +58,44 @@ const preview = computed((): ImportAnomaly[] => {
   return current.anomalies.slice(0, 20)
 })
 
+/**
+ * 取选中的文件路径。
+ * 文档写明：Android 平台不返回 tempFilePaths，只能读 tempFiles[].path；
+ * Harmony 与 iOS 两者都有。所以两边都试，谁有值用谁。
+ */
+function pickedPath(res: { tempFilePaths?: string[]; tempFiles?: { path: string }[] }): string {
+  const paths: string[] | undefined = res.tempFilePaths
+  if (paths !== undefined && paths.length > 0 && paths[0].length > 0) {
+    return paths[0]
+  }
+  const files: { path: string }[] | undefined = res.tempFiles
+  if (files !== undefined && files.length > 0 && files[0].path.length > 0) {
+    return files[0].path
+  }
+  return ''
+}
+
+/** extension 过滤在 App 端只有 Harmony 生效，安卓/iOS 选到别的文件要自己拦。 */
+function isCsvPath(path: string): boolean {
+  return path.toLowerCase().endsWith('.csv')
+}
+
 function pickFile() {
   uni.chooseFile({
     count: 1,
     type: 'all',
     extension: ['.csv'],
-    success: (res: { tempFilePaths: string[] }) => {
-      if (res.tempFilePaths.length === 0) {
-        errorText.value = '没有拿到文件路径'
+    success: (res: { tempFilePaths?: string[]; tempFiles?: { path: string }[] }) => {
+      const path: string = pickedPath(res)
+      if (path.length === 0) {
+        errorText.value = '没有拿到文件路径，请用系统文件管理器确认文件已下载到手机'
         return
       }
-      readFile(res.tempFilePaths[0])
+      if (!isCsvPath(path)) {
+        errorText.value = '请选择 .csv 文件（当前选的是：' + path.substring(path.lastIndexOf('/') + 1) + '）'
+        return
+      }
+      readFile(path)
     },
     fail: () => {
       errorText.value = '没有选择文件'

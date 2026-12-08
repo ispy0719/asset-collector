@@ -1,3 +1,4 @@
+import { CANCEL_PREFIX } from '../core/platform.uts'
 import type { CameraGateway, FileGateway, ShareGateway } from '../core/platform.uts'
 
 /**
@@ -6,7 +7,13 @@ import type { CameraGateway, FileGateway, ShareGateway } from '../core/platform.
  * 首次在 HBuilderX 打开工程时，需要按当前 SDK 版本核对 getFileSystemManager / shareWithSystem 的签名。
  */
 
-type UniFail = { errMsg: string }
+type UniFail = { errMsg?: string; errCode?: number }
+
+/**
+ * 系统分享被用户取消时的错误码（uni-app x 官方错误码表）。
+ * 取消不是失败：ZIP 已经落盘，用户重新点导出即可，不应该弹「导出失败」。
+ */
+const SHARE_CANCELLED_CODE: number = 1310600
 
 function toError(fail: UniFail): Error {
   return new Error(fail.errMsg === undefined ? '平台接口失败' : fail.errMsg)
@@ -29,7 +36,9 @@ export function createFileGateway(): FileGateway {
       return new Promise<Uint8Array>((resolve, reject) => {
         fs.readFile({
           filePath: path,
-          success: (res: { data: ArrayBuffer }) => resolve(new Uint8Array(res.data)),
+          // 不传 encoding 时返回 ArrayBuffer（Android 4.31+ / iOS 4.61+）；
+          // 官方类型声明是 string | ArrayBuffer，这里按二进制读取后转成字节数组。
+          success: (res: { data: string | ArrayBuffer }) => resolve(new Uint8Array(res.data as ArrayBuffer)),
           fail: (fail: UniFail) => reject(toError(fail))
         })
       })
@@ -64,7 +73,13 @@ export function createShareGateway(): ShareGateway {
           filePaths: [path],
           summary: title,
           success: () => resolve(),
-          fail: (fail: UniFail) => reject(toError(fail))
+          fail: (fail: UniFail) => {
+            if (fail.errCode === SHARE_CANCELLED_CODE) {
+              reject(new Error(CANCEL_PREFIX + '用户取消分享'))
+              return
+            }
+            reject(toError(fail))
+          }
         })
       })
     }

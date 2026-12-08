@@ -1,6 +1,6 @@
 import type { ExportPackage } from './export-package.uts'
 
-const CANCEL_PREFIX: string = 'SHARE_CANCELLED:'
+export const CANCEL_PREFIX: string = 'SHARE_CANCELLED:'
 
 export interface FileGateway {
   write(path: string, data: Uint8Array): Promise<void>
@@ -62,8 +62,12 @@ export async function exportAndShare(
     try {
       await share.shareFile(paths[i], '资产采集离线包')
     } catch (error) {
+      // 取消和真失败要分开：取消是可重试的，真失败要让用户看见原因。
+      if (isShareCancelled(error)) {
+        throw new Error(CANCEL_PREFIX + ' 用户取消分享；ZIP 已保存在手机中，可重新分享')
+      }
       const message: string = error === null || error === undefined ? '未知原因' : error.toString()
-      throw new Error(CANCEL_PREFIX + ' 分享未完成：' + message + '；ZIP 已保存在手机中，可重新分享')
+      throw new Error('分享失败：' + message + '；ZIP 已保存在手机中，可重新分享')
     }
   }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { exportAndShare, isShareCancelled } from '../asset-collector/core/platform.uts'
+import { CANCEL_PREFIX, exportAndShare, isShareCancelled } from '../asset-collector/core/platform.uts'
 import type { CameraGateway, FileGateway, ShareGateway } from '../asset-collector/core/platform.uts'
 import type { ExportPackage } from '../asset-collector/core/export-package.uts'
 
@@ -40,15 +40,20 @@ function fakeFiles(options?: { failOnWrite?: boolean }): FileGateway & { written
   return gateway
 }
 
-function fakeShare(options?: { cancelOn?: number }): ShareGateway & { shared: string[]; titles: string[] } {
+function fakeShare(options?: { cancelOn?: number; failWith?: string }):
+  ShareGateway & { shared: string[]; titles: string[] } {
   const shared: string[] = []
   const titles: string[] = []
   return {
     shared,
     titles,
     async shareFile(path: string, title: string): Promise<void> {
+      if (options?.failWith !== undefined) {
+        throw new Error(options.failWith)
+      }
       if (options?.cancelOn !== undefined && shared.length === options.cancelOn) {
-        throw new Error('用户取消分享')
+        // 适配层按官方错误码 1310600 转成这个前缀，这里照实模拟
+        throw new Error(CANCEL_PREFIX + '用户取消分享')
       }
       shared.push(path)
       titles.push(title)
@@ -94,6 +99,21 @@ describe('exportAndShare', () => {
     expect(isShareCancelled(caught)).toBe(true)
     expect(files.written).toHaveLength(2)
     expect(share.shared).toHaveLength(0)
+  })
+
+  it('reports a genuine share failure as a failure, not a cancellation', async () => {
+    const files = fakeFiles()
+    const share = fakeShare({ failWith: 'file 文件不存在' })
+    let caught: unknown = null
+    try {
+      await exportAndShare([pkg('a.zip')], files, share, '/sandbox')
+    } catch (error) {
+      caught = error
+    }
+    expect(isShareCancelled(caught)).toBe(false)
+    expect(String(caught)).toContain('file 文件不存在')
+    // 真失败也要保留 ZIP，用户才能重试
+    expect(files.written).toHaveLength(1)
   })
 
   it('does not share anything when writing fails', async () => {
