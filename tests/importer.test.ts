@@ -6,7 +6,7 @@ import type { ImportSummary } from '../asset-collector/core/importer.uts'
 
 let summary: ImportSummary
 
-/** 用完整 22 列表头造临时 CSV，只覆盖需要的字段。 */
+/** 用完整 23 列表头造临时 CSV，只覆盖需要的字段。 */
 function csvWith(rows: Record<string, string>[]): string {
   const quote = (value: string): string =>
     /[",\r\n]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value
@@ -18,16 +18,17 @@ function csvWith(rows: Record<string, string>[]): string {
 }
 
 beforeAll(() => {
-  const text = readFileSync('tests/fixtures/assets-22.csv', 'utf8')
+  const text = readFileSync('tests/fixtures/assets-source.csv', 'utf8')
   summary = buildImport(parseCsv(text))
 })
 
 describe('required columns', () => {
-  it('declares the 22 columns A through V in order', () => {
-    expect(REQUIRED_COLUMNS).toHaveLength(22)
+  it('declares the 23 columns A through W in order', () => {
+    expect(REQUIRED_COLUMNS).toHaveLength(23)
     expect(REQUIRED_COLUMNS[0]).toBe('归属')
     expect(REQUIRED_COLUMNS[4]).toBe('财政编号')
-    expect(REQUIRED_COLUMNS[21]).toBe('待报')
+    expect(REQUIRED_COLUMNS[5]).toBe('二维码')
+    expect(REQUIRED_COLUMNS[22]).toBe('待报')
   })
 })
 
@@ -68,7 +69,7 @@ describe('buildImport', () => {
   it('maps fields by header name instead of position', () => {
     expect(summary.assets[0].fields['资产名称']).toBe('台式计算机')
     expect(summary.assets[0].fields['存放地点']).toBe('三楼机房')
-    expect(Object.keys(summary.assets[0].fields)).toHaveLength(22)
+    expect(Object.keys(summary.assets[0].fields)).toHaveLength(23)
   })
 
   it('trims only the matching code, not the stored value', () => {

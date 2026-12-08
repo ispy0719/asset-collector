@@ -12,3 +12,4 @@ tests/fixtures/merge_out/
 tests/.tmp/
 .tmp-run/
 .tmp-run/
+.workbuddy/

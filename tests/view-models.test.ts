@@ -132,11 +132,11 @@ describe('buildRecordRows', () => {  it('sorts by newest collection time first',
 describe('buildFieldRows', () => {
   const rows = buildFieldRows(state.assets[0])
 
-  it('renders all 22 columns in source order', () => {
-    expect(rows).toHaveLength(22)
+  it('renders all 23 columns in source order', () => {
+    expect(rows).toHaveLength(23)
     expect(rows[0].name).toBe('归属')
     expect(rows[4].name).toBe('财政编号')
-    expect(rows[21].name).toBe('待报')
+    expect(rows[22].name).toBe('待报')
   })
 
   it('marks the read-only and editable fields correctly', () => {

@@ -7,13 +7,14 @@ import {
 } from '../asset-collector/core/fields.uts'
 
 describe('field lists', () => {
-  it('declares the 13 read-only fields', () => {
+  it('declares the 14 read-only fields', () => {
     expect(READ_ONLY_FIELDS).toEqual([
       '归属',
       '资产分类代码',
       '资产编号',
       '卡片编号',
       '财政编号',
+      '二维码',
       '价值类型',
       '原值（单价）',
       '估值（单价）',
@@ -42,7 +43,7 @@ describe('field lists', () => {
   it('keeps the two lists disjoint and complete', () => {
     const overlap = READ_ONLY_FIELDS.filter(f => EDITABLE_FIELDS.includes(f))
     expect(overlap).toEqual([])
-    expect(READ_ONLY_FIELDS.length + EDITABLE_FIELDS.length).toBe(22)
+    expect(READ_ONLY_FIELDS.length + EDITABLE_FIELDS.length).toBe(23)
   })
 })
 

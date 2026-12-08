@@ -1,7 +1,8 @@
 import type { CsvTable } from './types.uts'
 
 /**
- * 资产表 A–V 共 22 列，顺序与源 Excel 一致。
+ * 资产表 A–W 共 23 列，顺序与源 Excel 一致。
+ * 第 6 列「二维码」在源表中全空，但必须保留，否则回写原表会整体错列。
  * 导入按列名映射，不按位置，避免用户调整列序后错位。
  */
 export const REQUIRED_COLUMNS: string[] = [
@@ -10,6 +11,7 @@ export const REQUIRED_COLUMNS: string[] = [
   '资产编号',
   '卡片编号',
   '财政编号',
+  '二维码',
   '资产名称',
   '资产分类',
   '价值类型',
