@@ -20,7 +20,7 @@ HBuilderX 和 DevEco 只决定「能不能出包」，不影响跑测试。只�
 `launcher-harmony` 不是 HBuilderX 标准版自带，首次执行鸿蒙编译时才会下载；重装 HBuilderX 后要重新装一次：
 
 ```bash
-C:/Users/ASUS/Apps/HBuilderX/cli.exe installPlugin --name launcher-harmony
+"<HBuilderX 安装目录>/cli.exe" installPlugin --name launcher-harmony
 ```
 
 ### 1. 克隆并装依赖
@@ -29,18 +29,35 @@ C:/Users/ASUS/Apps/HBuilderX/cli.exe installPlugin --name launcher-harmony
 git clone https://github.com/ispy0719/asset-collector.git
 cd asset-collector
 npm install
+
+# Python 依赖装进仓库内的虚拟环境，不污染系统 Python
+python -m venv .venv
+.venv/Scripts/activate           # Windows cmd
+# source .venv/Scripts/activate  # Windows bash / Git Bash
+# source .venv/bin/activate      # macOS / Linux
 python -m pip install -r requirements.txt
 ```
 
-`out/`、`node_modules/`、`unpackage/` 都没有入库，clone 下来是干净的源码树，**所有产物都要本地重新生成**（换机器后 `out/` 里不会有现成的标签图、导入 CSV 和 HAP）。
+**`npm run verify` 用的是 PATH 里的 `python`**，所以要先激活 venv 再跑测试；没激活时 `npm run test:py` 会因为缺 `qrcode` / `openpyxl` 报 `ModuleNotFoundError`。不想激活也可以，装到系统 Python 里同样能跑。
+
+`out/`、`node_modules/`、`unpackage/`、`.venv/` 都没有入库，clone 下来是干净的源码树，**所有产物都要本地重新生成**（换机器后 `out/` 里不会有现成的标签图、导入 CSV 和 HAP）。
 
 ### 2. 先验证环境
 
 ```bash
-npm run verify   # 静态检查 + 180 个 Vitest + 53 个 Python 用例
+npm run verify   # 静态检查 + 186 个 Vitest + 53 个 Python 用例
 ```
 
-要看到 300 来号用例全绿才算环境正常。这一步不过就别急着构建，先看报错。
+干净检出（还没有 `out/`）时的正常结果：
+
+```text
+checked 19 .uts, 10 .uvue, failures: 0
+Test Files  17 passed | 1 skipped (18)
+     Tests  176 passed | 10 skipped (186)
+Ran 53 tests ... OK
+```
+
+那 10 个跳过的用例是依赖真实台账的两组（`real-import` 4 个、`e2e-merge` 的真实台账套 6 个），`out/import/资产清单_导入.csv` 生成后会自动开始跑。其余用例必须全绿，不全绿就别急着构建，先看报错。
 
 ### 3. 生成采集要用的数据
 
@@ -95,7 +112,7 @@ tools/merge_offline.py  电脑端合并脚本（仅标准库）
 tools/gen_qrcode_labels.py  按财政编号批量生成二维码标签（qrcode + Pillow，PDF 自写）
 tools/build_harmony_hap.py  命令行构建鸿蒙 HAP（编译 → 套模板 → hvigor assembleHap）
 tools/verify_qr.mjs         用独立解码器 jsQR 回读二维码图片，核对内容
-tests/                  180 个 Vitest 用例 + 53 个 Python 用例 + 1 个 jsdom 核对表用例
+tests/                  186 个 Vitest 用例 + 53 个 Python 用例 + 1 个 jsdom 核对表用例
 docs/                   设计文档、实施计划、使用说明、鸿蒙构建说明
 requirements.txt        Python 侧第三方依赖（qrcode / Pillow / openpyxl）
 ```
@@ -107,17 +124,26 @@ requirements.txt        Python 侧第三方依赖（qrcode / Pillow / openpyxl�
 ```bash
 npm run verify    # 静态检查 + 全部测试
 npm run check     # 19 个 .uts 按 TS 解析、10 个 .uvue 脚本块解析、view 标签配对、路由文件存在
-npm test          # 180 个用例
+npm test          # 186 个用例（干净检出时 176 通过 + 10 个依赖真实台账的跳过）
 npm run test:py   # 53 个用例（合并脚本 13 + 标签生成 29 + 导入文件生成 11）
 npm run test:all  # 两个测试套件
 npm run verify:qr -- out/labels                              # 回读二维码
 npm run test:checklist -- out/labels/打印核对表.html          # jsdom 验证核对表交互
 ```
 
+跨语言接缝（App 导出包 → Python 合并）有两套用例，同一组断言、同一套代码，只是基线数据不同：
+
+| 套 | 基线 | 何时跑 |
+| --- | --- | --- |
+| 合成基线 | `tests/fixtures/assets-source.csv`（4 行，含空编号与一组重号） | 恒跑，干净检出也有覆盖 |
+| 真实台账 | `out/import/资产清单_导入.csv`（1616 行） | 文件存在时自动跑，钉住 1616 行 / 1613 条漏采 |
+
+合成基线那套的期望值全部从基线文件行数推算，不写死数字；写死数字只留在真实台账那套里当回归钉子。所以干净检出时它能验完整条链路，而不会因为数字对不上误报。
+
 ## 导入文件（采集前必做）
 
 ```bash
-python tools/make_import_csv.py --source "C:/Users/ASUS/Desktop/信息资产（新）xlsx(1).xlsx" --out out/import
+python tools/make_import_csv.py --source "<源表路径>/信息资产（新）.xlsx" --out out/import
 ```
 
 产出 `out/import/资产清单_导入.csv`（23 列、UTF-8 BOM、RFC 4180）加三份清单：`待补编号.csv`、`重复编号.csv`、`导入报告.txt`。
@@ -128,7 +154,7 @@ python tools/make_import_csv.py --source "C:/Users/ASUS/Desktop/信息资产（�
 
 ```bash
 # 一次出整份 PDF
-python tools/gen_qrcode_labels.py --source "C:/Users/ASUS/Desktop/信息资产（新）xlsx(1).xlsx" --out out/labels
+python tools/gen_qrcode_labels.py --source "<源表路径>/信息资产（新）.xlsx" --out out/labels
 
 # 每 200 张一批，适合标签机分批打印
 python tools/gen_qrcode_labels.py --source "..." --out out/labels --batch-size 200
