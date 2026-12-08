@@ -228,7 +228,9 @@ def apply_signing(work: Path, sign_config: Path) -> str:
     所以这条路不需要知道 p12 的明文口令，也不用把口令落到仓库里。
     """
     data = json.loads(sign_config.read_text(encoding="utf-8"))
-    configs = data.get("signingConfigs") or []
+    # DevEco 导出的 sign-config.json5 是平铺的，工程自己的 build-profile.json5
+    # 把 signingConfigs 放在 app 下面，两种都认，省得用户还要手工拆文件。
+    configs = data.get("signingConfigs") or (data.get("app") or {}).get("signingConfigs") or []
     if not configs:
         raise SystemExit(f"签名配置里没有 signingConfigs：{sign_config}")
     first = configs[0]
