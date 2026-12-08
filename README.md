@@ -38,9 +38,11 @@ docs/                   设计文档、实施计划、使用说明
 
 ```bash
 npm install
+npm run verify    # 静态检查 + 全部测试
+npm run check     # 19 个 .uts 按 TS 解析、10 个 .uvue 脚本块解析、view 标签配对、路由文件存在
 npm test          # 162 个用例
 npm run test:py   # 13 个用例
-npm run test:all
+npm run test:all  # 两个测试套件
 ```
 
 合并脚本样例（使用仓库内合成数据，不含真实资产）：
@@ -63,6 +65,7 @@ python tools/merge_offline.py \
 - 分享：先全部落盘再分享；用户取消分享时 ZIP 仍在，可重发。
 - 合并脚本：不同字段合并、同字段冲突不覆盖、同值不冲突、无照片记漏采、清单外汇总、同人取最新包、双人照片分目录不覆盖、支持 ZIP 包。
 - 真实基准清单端到端：用 `信息资产（新）xlsx(1).xlsx` 导出的 1616 行 CSV 跑过合并，输出 1616 行、29 列（23 原列 + 5 采集列 + 导入行号），列序未错位。
+- 静态检查：19 个 `.uts`、10 个 `.uvue` 脚本块全部可解析，`<view>` 标签配对，`pages.json` 声明的 6 个页面都存在。（这只能挡住低级语法错误，不等于 HBuilderX 编译通过。）
 
 ## 尚未验证（阻塞项）
 
