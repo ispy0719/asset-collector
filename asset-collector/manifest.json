@@ -1,6 +1,6 @@
 {
   "name": "财政资产采集",
-  "appid": "__UNI__ASSETCOLLECT",
+  "appid": "__UNI__AEF491B",
   "description": "离线扫码、拍照、编辑资产字段，导出 ZIP 到微信",
   "versionName": "0.1.0",
   "versionCode": "100",

@@ -43,11 +43,10 @@ import {
   addPhoto,
   countSameCode,
   findAsset,
-  getState,
-  replaceAssetFields,
-  setState
+  replaceAssetFields
 } from '../../core/store.uts'
 import type { AppState, CollectionRecord } from '../../core/store.uts'
+import { getState, setState } from '../../core/session.uts'
 import { saveState } from '../../platform/persist.uts'
 import { captureAndSave } from '../../platform/photo-store.uts'
 import AssetField from '../../components/AssetField.uvue'
