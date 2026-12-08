@@ -1,0 +1,157 @@
+import type { CsvTable } from './types.uts'
+
+/**
+ * 资产表 A–V 共 22 列，顺序与源 Excel 一致。
+ * 导入按列名映射，不按位置，避免用户调整列序后错位。
+ */
+export const REQUIRED_COLUMNS: string[] = [
+  '归属',
+  '资产分类代码',
+  '资产编号',
+  '卡片编号',
+  '财政编号',
+  '资产名称',
+  '资产分类',
+  '价值类型',
+  '原值（单价）',
+  '估值（单价）',
+  '入账日期',
+  '发票日期',
+  '使用状况',
+  '使用年限（月）',
+  '使用部门',
+  '管理部门',
+  '存放地点',
+  '数量',
+  '计量单位',
+  '规格型号',
+  '备注',
+  '待报'
+]
+
+export type ImportAnomaly = {
+  importRow: number
+  kind: 'empty_code' | 'duplicate_code'
+  code: string
+  assetCode: string
+  detail: string
+}
+
+export type ImportedAsset = {
+  importRow: number
+  fields: Record<string, string>
+  code: string
+}
+
+export type ImportSummary = {
+  totalRows: number
+  validCodes: number
+  emptyCodes: number
+  duplicateGroups: number
+  anomalies: ImportAnomaly[]
+  assets: ImportedAsset[]
+}
+
+/** 只去掉首尾空格，用于匹配；原始值仍然完整保留在 fields 里。 */
+function normalizeCode(raw: string): string {
+  return raw.trim()
+}
+
+function buildFields(headers: string[], row: string[]): Record<string, string> {
+  const fields: Record<string, string> = {}
+  for (let i: number = 0; i < headers.length; i++) {
+    const value: string = i < row.length ? row[i] : ''
+    fields[headers[i]] = value
+  }
+  return fields
+}
+
+export function buildImport(table: CsvTable): ImportSummary {
+  const headers: string[] = table.headers
+  const missing: string[] = []
+  for (let i: number = 0; i < REQUIRED_COLUMNS.length; i++) {
+    const column: string = REQUIRED_COLUMNS[i]
+    if (headers.indexOf(column) < 0) {
+      missing.push(column)
+    }
+  }
+  if (missing.length > 0) {
+    throw new Error('CSV 缺少必需列：' + missing.join('、'))
+  }
+  if (table.rows.length === 0) {
+    throw new Error('CSV 没有数据行，请确认文件是“另存为 CSV UTF-8”且包含资产数据。')
+  }
+
+  const assets: ImportedAsset[] = []
+  const codeRows: Map<string, number[]> = new Map<string, number[]>()
+  let emptyCodes: number = 0
+  let validCodes: number = 0
+
+  for (let r: number = 0; r < table.rows.length; r++) {
+    const importRow: number = r + 2
+    const fields: Record<string, string> = buildFields(headers, table.rows[r])
+    const code: string = normalizeCode(fields['财政编号'])
+    const asset: ImportedAsset = { importRow, fields, code }
+    assets.push(asset)
+
+    if (code.length === 0) {
+      emptyCodes += 1
+      continue
+    }
+    validCodes += 1
+    const existing: number[] | undefined = codeRows.get(code)
+    if (existing === undefined) {
+      codeRows.set(code, [importRow])
+    } else {
+      existing.push(importRow)
+    }
+  }
+
+  let duplicateGroups: number = 0
+  const duplicateRows: Set<number> = new Set<number>()
+  const duplicateCounts: Map<string, number> = new Map<string, number>()
+  codeRows.forEach((rows: number[]) => {
+    if (rows.length > 1) {
+      duplicateGroups += 1
+      duplicateCounts.set(rows[0].toString(), rows.length)
+      for (let i: number = 0; i < rows.length; i++) {
+        duplicateRows.add(rows[i])
+      }
+    }
+  })
+
+  const anomalies: ImportAnomaly[] = []
+  for (let a: number = 0; a < assets.length; a++) {
+    const asset: ImportedAsset = assets[a]
+    if (asset.code.length === 0) {
+      anomalies.push({
+        importRow: asset.importRow,
+        kind: 'empty_code',
+        code: '',
+        assetCode: asset.fields['资产编号'],
+        detail: '财政编号为空，无法扫码匹配'
+      } as ImportAnomaly)
+      continue
+    }
+    if (duplicateRows.has(asset.importRow)) {
+      const groupRows: number[] = codeRows.get(asset.code) as number[]
+      anomalies.push({
+        importRow: asset.importRow,
+        kind: 'duplicate_code',
+        code: asset.code,
+        assetCode: asset.fields['资产编号'],
+        detail: '财政编号重复，共 ' + groupRows.length.toString() + ' 行，扫码后需人工选择'
+      } as ImportAnomaly)
+    }
+  }
+
+  const summary: ImportSummary = {
+    totalRows: table.rows.length,
+    validCodes,
+    emptyCodes,
+    duplicateGroups,
+    anomalies,
+    assets
+  }
+  return summary
+}
