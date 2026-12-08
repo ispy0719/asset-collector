@@ -1,0 +1,62 @@
+import type { ImportedAsset } from './importer.uts'
+
+export const MAX_CODE_LENGTH: number = 64
+
+export type MatchResult = {
+  kind: 'unique' | 'multiple' | 'none'
+  assets: ImportedAsset[]
+  code: string
+}
+
+/**
+ * 把扫码原始文本整理成财政编号。
+ * 只去首尾空格；出现换行、控制字符、路径符或 Windows 非法文件名字符时返回空串，
+ * 由调用方提示“这不是有效的资产二维码”，而不是硬塞进文件名。
+ */
+export function extractAssetCode(raw: string): string {
+  const code: string = raw.trim()
+  if (code.length === 0 || code.length > MAX_CODE_LENGTH) {
+    return ''
+  }
+  for (let i: number = 0; i < code.length; i++) {
+    const c: number = code.charCodeAt(i)
+    const illegal: boolean =
+      c < 32 ||
+      c === 127 ||
+      c === 92 || // \
+      c === 47 || // /
+      c === 58 || // :
+      c === 42 || // *
+      c === 63 || // ?
+      c === 34 || // "
+      c === 60 || // <
+      c === 62 || // >
+      c === 124 // |
+    if (illegal) {
+      return ''
+    }
+  }
+  return code
+}
+
+/** 按财政编号查找候选行；重复编号返回全部候选，绝不自动取第一行。 */
+export function matchByCode(assets: ImportedAsset[], rawCode: string): MatchResult {
+  const code: string = extractAssetCode(rawCode)
+  if (code.length === 0) {
+    return { kind: 'none', assets: [], code } as MatchResult
+  }
+  const hits: ImportedAsset[] = []
+  for (let i: number = 0; i < assets.length; i++) {
+    const asset: ImportedAsset = assets[i]
+    if (asset.code.length > 0 && asset.code === code) {
+      hits.push(asset)
+    }
+  }
+  if (hits.length === 1) {
+    return { kind: 'unique', assets: hits, code } as MatchResult
+  }
+  if (hits.length > 1) {
+    return { kind: 'multiple', assets: hits, code } as MatchResult
+  }
+  return { kind: 'none', assets: [], code } as MatchResult
+}
