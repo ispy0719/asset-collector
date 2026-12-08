@@ -58,9 +58,9 @@ npm run verify   # 静态检查 + 186 个 Vitest + 53 个 Python 用例
 干净检出（还没有 `out/`）时的正常结果：
 
 ```text
-checked 19 .uts, 10 .uvue, failures: 0
-Test Files  17 passed | 1 skipped (18)
-     Tests  176 passed | 10 skipped (186)
+checked 26 .uts, 10 .uvue, failures: 0
+Test Files  22 passed | 1 skipped (23)
+     Tests  260 passed | 10 skipped (270)
 Ran 53 tests ... OK
 ```
 
@@ -100,6 +100,13 @@ asset-collector/
   App.uvue  main.uts  pages.json  manifest.json  uni.scss
   core/        纯逻辑，全部可单测，不直接调用 uni.*
     csv.uts             RFC 4180 解析（BOM、引号逗号、引号换行、CRLF）
+    sheet-import.uts    按文件内容分派 csv / xls / xlsx，自动跳过标题行找表头
+    xlsx.uts            xlsx 解析（共享字符串、内联字符串、日期、稀疏单元格）
+    xls.uts             老式 xls 解析（OLE2 复合文档 + BIFF8 记录）
+    inflate.uts         DEFLATE 解压（RFC 1951，xlsx 必需）
+    zip-read.uts        零依赖 ZIP 只读（中央目录、store/deflate）
+    xml.uts             流式 XML 标签扫描与实体解码
+    text.uts            换行归一化、Excel 日期序列号、格式串判定
     importer.uts        23 列映射、导入行号、空编号/重复编号异常
     matcher.uts         扫码结果提取与财政编号匹配（重复编号返回全部候选）
     fields.uts          只读/可编辑字段规则、变更记录生成
@@ -119,11 +126,12 @@ asset-collector/
   pages/ index import scan asset records settings
   components/ AssetField CandidateRow SummaryBar
 tools/make_import_csv.py  源表 → App 导入用 23 列 CSV，另出待补编号/重复编号清单（仅标准库 + openpyxl）
+tools/make_sheet_fixtures.py  生成 xls/xlsx/zip 解析用的样本文件（xlwt + openpyxl + 手写 XML）
 tools/merge_offline.py  电脑端合并脚本（仅标准库）
 tools/gen_qrcode_labels.py  按财政编号批量生成二维码标签（qrcode + Pillow，PDF 自写）
 tools/build_harmony_hap.py  命令行构建鸿蒙 HAP（编译 → 套模板 → hvigor assembleHap）
 tools/verify_qr.mjs         用独立解码器 jsQR 回读二维码图片，核对内容
-tests/                  186 个 Vitest 用例 + 53 个 Python 用例 + 1 个 jsdom 核对表用例
+tests/                  260 个 Vitest 用例 + 53 个 Python 用例 + 1 个 jsdom 核对表用例
 docs/                   设计文档、实施计划、使用说明、鸿蒙构建说明
 requirements.txt        Python 侧第三方依赖（qrcode / Pillow / openpyxl）
 ```
