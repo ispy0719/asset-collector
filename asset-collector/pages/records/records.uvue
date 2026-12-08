@@ -1,27 +1,213 @@
 <template>
   <view class="page">
-    <text class="title">采集记录</text>
-    <text class="hint">查看已采集、未采集与字段变更</text>
+    <view class="tabs">
+      <view
+        v-for="tab in tabs"
+        :key="tab.key"
+        :class="tab.key === filter ? 'tab active' : 'tab'"
+        @click="setFilter(tab.key)"
+      >
+        <text class="tab-text">{{ tab.label }}</text>
+      </view>
+    </view>
+
+    <view v-if="rows.length === 0" class="card">
+      <text class="meta">这里没有记录。先导入清单，再扫码拍照。</text>
+    </view>
+
+    <view
+      v-for="row in rows"
+      :key="row.importRow.toString()"
+      class="card"
+      @click="openAsset(row.importRow)"
+    >
+      <view class="head">
+        <text class="code">{{ row.code.length > 0 ? row.code : '（空编号）' }}</text>
+        <text :class="row.photoCount > 0 ? 'badge done' : 'badge'">{{ row.photoCount > 0 ? '已采集' : '未采集' }}</text>
+      </view>
+      <text class="meta">第 {{ row.importRow }} 行 · {{ row.assetCode.length > 0 ? row.assetCode : '无资产编号' }}</text>
+      <text class="meta">照片 {{ row.photoCount }} 张 · 改动 {{ row.changeCount }} 次</text>
+      <text v-if="row.collectedAt !== null" class="meta">{{ row.collectedAt }}</text>
+      <button v-if="row.photoCount > 0" class="delete" @click.stop="askDelete(row.importRow)">删除采集记录</button>
+    </view>
   </view>
 </template>
 
-<script setup lang="uts">
+<script lang="uts">
+import { buildRecordRows } from '../../core/view-models.uts'
+import type { RecordRow } from '../../core/view-models.uts'
+import { filterRecords } from '../../core/records-view.uts'
+import type { RecordFilter } from '../../core/records-view.uts'
+import { getState, setState } from '../../core/session.uts'
+import { addChange, removeRecord } from '../../core/store.uts'
+import type { AppState, CollectionRecord } from '../../core/store.uts'
+import { removePhotoFile } from '../../platform/photo-store.uts'
+import { loadState, saveState } from '../../platform/persist.uts'
+
+export default {
+  data() {
+    return {
+      filter: 'all' as RecordFilter,
+      rows: [] as RecordRow[],
+      tabs: [
+        { key: 'all', label: '全部' },
+        { key: 'collected', label: '已采集' },
+        { key: 'missing', label: '未采集' },
+        { key: 'changed', label: '有改动' }
+      ]
+    }
+  },
+  onLoad() {
+    this.reload()
+  },
+  onShow() {
+    this.reload()
+  },
+  methods: {
+    async reload() {
+      try {
+        await loadState()
+      } catch (error) {
+        console.log('读取本地状态失败：' + error.toString())
+      }
+      this.applyFilter()
+    },
+    applyFilter() {
+      this.rows = filterRecords(buildRecordRows(getState()), this.filter)
+    },
+    setFilter(key: string) {
+      this.filter = key as RecordFilter
+      this.applyFilter()
+    },
+    openAsset(importRow: number) {
+      uni.navigateTo({ url: '/pages/asset/asset?importRow=' + importRow.toString() })
+    },
+    askDelete(importRow: number) {
+      uni.showModal({
+        title: '删除采集记录',
+        content: '会删除这一行的照片和对应关系，已修改的字段不会回滚。确定删除？',
+        success: (first: { confirm: boolean }) => {
+          if (!first.confirm) {
+            return
+          }
+          uni.showModal({
+            title: '再次确认',
+            content: '删除后照片文件无法恢复，请确认已经导出过需要的数据。',
+            success: (second: { confirm: boolean }) => {
+              if (second.confirm) {
+                this.doDelete(importRow)
+              }
+            }
+          })
+        }
+      })
+    },
+    async doDelete(importRow: number) {
+      const state: AppState = getState()
+      let record: CollectionRecord | null = null
+      for (let i: number = 0; i < state.records.length; i++) {
+        if (state.records[i].importRow === importRow) {
+          record = state.records[i]
+        }
+      }
+      try {
+        if (record !== null) {
+          for (let p: number = 0; p < record.photos.length; p++) {
+            await removePhotoFile(record.photos[p].fileName)
+          }
+        }
+        let next: AppState = removeRecord(state, importRow)
+        next = addChange(next, {
+          importRow,
+          field: '备注',
+          before: '',
+          after: '删除采集记录',
+          changedAt: new Date().toISOString(),
+          collectorId: next.settings.collectorId
+        })
+        setState(next)
+        await saveState(next)
+        this.applyFilter()
+        uni.showToast({ title: '已删除', icon: 'success' })
+      } catch (error) {
+        uni.showToast({ title: '删除失败：' + error.toString(), icon: 'none' })
+      }
+    }
+  }
+}
 </script>
 
 <style>
 .page {
   flex: 1;
-  padding: 24px;
+  padding: 16px;
   background-color: #f4f5f7;
 }
-.title {
-  font-size: 20px;
+.tabs {
+  flex-direction: row;
+  margin-bottom: 12px;
+}
+.tab {
+  flex: 1;
+  align-items: center;
+  padding: 8px 0;
+  margin-right: 6px;
+  background-color: #ffffff;
+  border-radius: 8px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #e3e6eb;
+}
+.active {
+  background-color: #e8f0ff;
+  border-color: #1a6dff;
+}
+.tab-text {
+  font-size: 13px;
+  color: #1a1a1a;
+}
+.card {
+  padding: 14px;
+  margin-bottom: 10px;
+  background-color: #ffffff;
+  border-radius: 12px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #e3e6eb;
+}
+.head {
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+}
+.code {
+  font-size: 16px;
   font-weight: bold;
   color: #1a1a1a;
 }
-.hint {
-  margin-top: 8px;
-  font-size: 14px;
-  color: #5c6370;
+.badge {
+  font-size: 12px;
+  color: #8a9099;
+  padding: 2px 8px;
+  background-color: #f2f3f5;
+  border-radius: 10px;
+}
+.done {
+  color: #1f9d55;
+  background-color: #e8f8ee;
+}
+.meta {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #8a9099;
+}
+.delete {
+  margin-top: 10px;
+  height: 32px;
+  line-height: 32px;
+  font-size: 13px;
+  background-color: #fdeeee;
+  color: #d9363e;
+  border-radius: 8px;
 }
 </style>

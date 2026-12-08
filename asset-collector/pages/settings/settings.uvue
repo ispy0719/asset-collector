@@ -1,27 +1,207 @@
 <template>
   <view class="page">
-    <text class="title">设置</text>
-    <text class="hint">人员代号、拍照质量、连续扫码</text>
+    <view class="card">
+      <text class="section">人员代号</text>
+      <text class="hint">每台手机一个唯一代号，例如 A、B、team_2。导出包和照片目录都会带上它，合并时用来区分采集人。</text>
+      <input class="input" v-model="collectorId" placeholder="例如 A-01" />
+      <text v-if="errorText.length > 0" class="error">{{ errorText }}</text>
+      <button class="primary" @click="saveCollectorId">保存人员代号</button>
+    </view>
+
+    <view class="card">
+      <text class="section">拍照质量</text>
+      <view class="row">
+        <view :class="quality === 'normal' ? 'chip active' : 'chip'" @click="setQuality('normal')">
+          <text class="chip-text">普通</text>
+        </view>
+        <view :class="quality === 'high' ? 'chip active' : 'chip'" @click="setQuality('high')">
+          <text class="chip-text">高清</text>
+        </view>
+      </view>
+      <text class="hint">高清更清楚，但 ZIP 会更大，微信转发更容易超限。资产多时建议用普通。</text>
+    </view>
+
+    <view class="card">
+      <text class="section">连续扫码</text>
+      <view class="row between">
+        <text class="hint">拍完一张后自动回到扫码页，适合流水式盘点。</text>
+        <switch :checked="continuousScan" @change="onToggleContinuous" />
+      </view>
+    </view>
+
+    <view class="card">
+      <text class="section">关于</text>
+      <text class="meta">版本 {{ version }}</text>
+      <text class="meta">数据全部保存在本机 App 沙箱，不联网、不上传。</text>
+    </view>
   </view>
 </template>
 
-<script setup lang="uts">
+<script lang="uts">
+import { APP_VERSION } from '../../core/version.uts'
+import { getState, setState } from '../../core/session.uts'
+import { collectorIdError, setCollectorId } from '../../core/store.uts'
+import type { AppState, PhotoQuality } from '../../core/store.uts'
+import { loadState, saveState } from '../../platform/persist.uts'
+
+export default {
+  data() {
+    return {
+      collectorId: '',
+      quality: 'normal' as PhotoQuality,
+      continuousScan: false,
+      errorText: '',
+      version: APP_VERSION
+    }
+  },
+  onLoad() {
+    this.reload()
+  },
+  methods: {
+    async reload() {
+      try {
+        await loadState()
+      } catch (error) {
+        console.log('读取本地状态失败：' + error.toString())
+      }
+      const state: AppState = getState()
+      this.collectorId = state.settings.collectorId
+      this.quality = state.settings.photoQuality
+      this.continuousScan = state.settings.continuousScan
+    },
+    async saveCollectorId() {
+      const error: string | null = collectorIdError(this.collectorId)
+      if (error !== null) {
+        this.errorText = error
+        return
+      }
+      this.errorText = ''
+      try {
+        const next: AppState = setCollectorId(getState(), this.collectorId)
+        setState(next)
+        await saveState(next)
+        uni.showToast({ title: '已保存', icon: 'success' })
+      } catch (caught) {
+        this.errorText = caught.toString()
+      }
+    },
+    async setQuality(value: PhotoQuality) {
+      const state: AppState = getState()
+      const next: AppState = {
+        schemaVersion: state.schemaVersion,
+        assets: state.assets,
+        records: state.records,
+        changes: state.changes,
+        settings: {
+          collectorId: state.settings.collectorId,
+          photoQuality: value,
+          continuousScan: state.settings.continuousScan
+        },
+        archivedAt: state.archivedAt
+      }
+      this.quality = value
+      setState(next)
+      await saveState(next)
+    },
+    async onToggleContinuous(event: { detail: { value: boolean } }) {
+      const value: boolean = event.detail.value
+      const state: AppState = getState()
+      const next: AppState = {
+        schemaVersion: state.schemaVersion,
+        assets: state.assets,
+        records: state.records,
+        changes: state.changes,
+        settings: {
+          collectorId: state.settings.collectorId,
+          photoQuality: state.settings.photoQuality,
+          continuousScan: value
+        },
+        archivedAt: state.archivedAt
+      }
+      this.continuousScan = value
+      setState(next)
+      await saveState(next)
+    }
+  }
+}
 </script>
 
 <style>
 .page {
   flex: 1;
-  padding: 24px;
+  padding: 16px;
   background-color: #f4f5f7;
 }
-.title {
-  font-size: 20px;
+.card {
+  padding: 16px;
+  margin-bottom: 12px;
+  background-color: #ffffff;
+  border-radius: 12px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #e3e6eb;
+}
+.section {
+  font-size: 15px;
   font-weight: bold;
   color: #1a1a1a;
 }
 .hint {
   margin-top: 8px;
-  font-size: 14px;
+  font-size: 12px;
+  color: #8a9099;
+  line-height: 18px;
+}
+.meta {
+  margin-top: 6px;
+  font-size: 12px;
   color: #5c6370;
+}
+.error {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #d9363e;
+}
+.input {
+  margin-top: 10px;
+  height: 40px;
+  background-color: #f7f8fa;
+  border-radius: 8px;
+  padding-left: 10px;
+  padding-right: 10px;
+  font-size: 15px;
+  color: #1a1a1a;
+}
+.row {
+  flex-direction: row;
+  margin-top: 10px;
+}
+.between {
+  justify-content: space-between;
+  align-items: center;
+}
+.chip {
+  padding: 8px 18px;
+  margin-right: 8px;
+  background-color: #f2f3f5;
+  border-radius: 8px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #e3e6eb;
+}
+.active {
+  background-color: #e8f0ff;
+  border-color: #1a6dff;
+}
+.chip-text {
+  font-size: 14px;
+  color: #1a1a1a;
+}
+.primary {
+  margin-top: 12px;
+  background-color: #1a6dff;
+  color: #ffffff;
+  border-radius: 8px;
+  font-size: 15px;
 }
 </style>

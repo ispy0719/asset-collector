@@ -1,27 +1,195 @@
 <template>
   <view class="page">
-    <text class="title">财政资产采集</text>
-    <text class="hint">导入清单、扫码、拍照、导出</text>
+    <view class="card">
+      <text class="title">财政资产采集</text>
+      <text class="meta">人员代号：{{ collectorId.length > 0 ? collectorId : '未设置，请先到设置里填写' }}</text>
+      <text class="meta">清单：{{ imported ? '已导入' : '未导入' }}</text>
+      <view class="bar-wrap">
+        <SummaryBar
+          :valid="validCodes"
+          :empty-count="emptyCodes"
+          :dup="duplicateGroups"
+          :photos="photoCount"
+        />
+      </view>
+      <text class="meta">今日已采集 {{ todayCollected }} 条</text>
+    </view>
+
+    <view class="card">
+      <button class="primary" @click="go('/pages/import/import')">导入资产清单</button>
+      <button class="primary" @click="go('/pages/scan/scan')">扫码采集</button>
+      <button class="secondary" @click="go('/pages/records/records')">采集记录</button>
+      <button class="secondary" @click="go('/pages/settings/settings')">设置</button>
+    </view>
+
+    <view class="card">
+      <button class="export" @click="exportNow">导出到微信</button>
+      <text class="hint">导出会生成一个 ZIP，并打开系统分享面板。在面板里选择微信，发给「文件传输助手」，再在电脑上解压合并。</text>
+      <text v-if="exportMessage.length > 0" class="meta">{{ exportMessage }}</text>
+    </view>
   </view>
 </template>
 
-<script setup lang="uts">
+<script lang="uts">
+import { buildHomeSummary } from '../../core/view-models.uts'
+import type { HomeSummary } from '../../core/view-models.uts'
+import { getOutsidePhotos, getState } from '../../core/session.uts'
+import { buildExportPackages } from '../../core/export-package.uts'
+import type { PhotoFile } from '../../core/export-package.uts'
+import { exportAndShare, isShareCancelled } from '../../core/platform.uts'
+import { createFileGateway, createShareGateway, sandboxRoot } from '../../platform/uni-adapters.uts'
+import { readPhotoBytes } from '../../platform/photo-store.uts'
+import { loadState, nowStamp, saveState, todayText } from '../../platform/persist.uts'
+import SummaryBar from '../../components/SummaryBar.uvue'
+
+export default {
+  components: { SummaryBar },
+  data() {
+    return {
+      collectorId: '',
+      imported: false,
+      validCodes: 0,
+      emptyCodes: 0,
+      duplicateGroups: 0,
+      photoCount: 0,
+      todayCollected: 0,
+      exportMessage: ''
+    }
+  },
+  onLoad() {
+    this.boot()
+  },
+  onShow() {
+    this.refresh()
+  },
+  methods: {
+    async boot() {
+      try {
+        await loadState()
+      } catch (error) {
+        console.log('读取本地状态失败：' + error.toString())
+      }
+      this.refresh()
+    },
+    refresh() {
+      const summary: HomeSummary = buildHomeSummary(getState(), todayText())
+      this.collectorId = summary.collectorId
+      this.imported = summary.imported
+      this.validCodes = summary.validCodes
+      this.emptyCodes = summary.emptyCodes
+      this.duplicateGroups = summary.duplicateGroups
+      this.photoCount = summary.photoCount
+      this.todayCollected = summary.todayCollected
+    },
+    go(url: string) {
+      uni.navigateTo({ url })
+    },
+    async collectPhotoFiles(): Promise<PhotoFile[]> {
+      const state = getState()
+      const photos: PhotoFile[] = []
+      for (let i: number = 0; i < state.records.length; i++) {
+        const record = state.records[i]
+        for (let p: number = 0; p < record.photos.length; p++) {
+          const ref = record.photos[p]
+          const bytes: Uint8Array = await readPhotoBytes(ref.fileName)
+          photos.push({ importRow: record.importRow, fileName: ref.fileName, bytes })
+        }
+      }
+      const trapped = getOutsidePhotos()
+      for (let i: number = 0; i < trapped.length; i++) {
+        photos.push(trapped[i])
+      }
+      return photos
+    },
+    async exportNow() {
+      const state = getState()
+      if (state.settings.collectorId.length === 0) {
+        uni.showToast({ title: '请先在设置里填写人员代号', icon: 'none' })
+        return
+      }
+      if (state.assets.length === 0) {
+        uni.showToast({ title: '还没有导入资产清单', icon: 'none' })
+        return
+      }
+      uni.showLoading({ title: '正在打包' })
+      this.exportMessage = ''
+      try {
+        await saveState(state)
+        const photos: PhotoFile[] = await this.collectPhotoFiles()
+        const pkgs = buildExportPackages(state, photos, nowStamp())
+        const files = createFileGateway()
+        const share = createShareGateway()
+        const paths: string[] = await exportAndShare(pkgs, files, share, sandboxRoot())
+        uni.hideLoading()
+        this.exportMessage = '已生成 ' + paths.length.toString() + ' 个 ZIP，请在分享面板里选择微信'
+        uni.showToast({ title: '已生成 ZIP', icon: 'success' })
+      } catch (error) {
+        uni.hideLoading()
+        if (isShareCancelled(error)) {
+          this.exportMessage = 'ZIP 已保存在手机上，可以重新点「导出到微信」再次分享'
+          uni.showToast({ title: '分享未完成，ZIP 已保存', icon: 'none' })
+        } else {
+          this.exportMessage = '导出失败：' + error.toString()
+          uni.showToast({ title: '导出失败', icon: 'none' })
+        }
+      }
+    }
+  }
+}
 </script>
 
 <style>
 .page {
   flex: 1;
-  padding: 24px;
+  padding: 16px;
   background-color: #f4f5f7;
+}
+.card {
+  padding: 16px;
+  margin-bottom: 12px;
+  background-color: #ffffff;
+  border-radius: 12px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #e3e6eb;
 }
 .title {
   font-size: 20px;
   font-weight: bold;
   color: #1a1a1a;
 }
-.hint {
+.meta {
   margin-top: 8px;
-  font-size: 14px;
+  font-size: 13px;
   color: #5c6370;
+}
+.bar-wrap {
+  margin-top: 12px;
+}
+.hint {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #8a9099;
+  line-height: 18px;
+}
+.primary {
+  margin-top: 10px;
+  background-color: #1a6dff;
+  color: #ffffff;
+  border-radius: 8px;
+  font-size: 15px;
+}
+.secondary {
+  margin-top: 10px;
+  background-color: #f2f3f5;
+  color: #1a1a1a;
+  border-radius: 8px;
+  font-size: 15px;
+}
+.export {
+  background-color: #1f9d55;
+  color: #ffffff;
+  border-radius: 8px;
+  font-size: 15px;
 }
 </style>
