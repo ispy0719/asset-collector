@@ -13,9 +13,16 @@
 | 静态检查 + 全部测试 | Node.js | v22.23.4（≥ 18） | 必需 |
 | 导入 CSV / 标签 / 合并脚本 | Python | 3.13.14（≥ 3.10） | 必需 |
 | 编译 uni-app x 工程、产出 HAP | HBuilderX（需带 `launcher-harmony` 插件） | 5.38.2026113003 | 仅构建 App |
-| ArkTS 编译与签名 | DevEco Studio + HarmonyOS SDK | 26.0.0.865 / SDK 26.0.0.105（API 26） | 仅构建 App |
+| ArkTS 编译与签名 | DevEco Studio + HarmonyOS SDK | 26.0.1.450 / SDK 26.0.1.130（API 26） | 仅构建 App |
 
 HBuilderX 和 DevEco 只决定「能不能出包」，不影响跑测试。只想改逻辑、跑用例，装 Node + Python 就够。
+
+两个工具装好后，脚本靠环境变量找它们（不设就会报「找不到目录」，不再回退到某台机器的写死路径）：
+
+```bash
+setx HBUILDERX_HOME "D:\Apps\HBuilderX"
+setx DEVECO_HOME    "D:\Program Files\Huawei\DevEco Studio"
+```
 
 `launcher-harmony` 不是 HBuilderX 标准版自带，首次执行鸿蒙编译时才会下载；重装 HBuilderX 后要重新装一次：
 

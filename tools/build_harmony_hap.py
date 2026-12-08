@@ -38,8 +38,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 APP_DIR = ROOT / "asset-collector"
 
-HBUILDERX = Path(os.environ.get("HBUILDERX_HOME", r"C:\Users\ASUS\Apps\HBuilderX"))
-DEVECO = Path(os.environ.get("DEVECO_HOME", r"D:\Program Files\Huawei\DevEco Studio"))
+def install_dir(env_name: str, *fallbacks: str) -> Path:
+    """定位外部工具的安装目录：先读环境变量，再试几个常见位置。
+
+    之前这两个路径写死了上一台机器的默认值，换机器后脚本只会报「缺少XX」，
+    看不出是路径没配对。现在找不到就把该怎么设说清楚。
+    """
+    for raw in (os.environ.get(env_name, ""), *fallbacks):
+        if raw and Path(raw).exists():
+            return Path(raw)
+    raise SystemExit(f"找不到目录：请设置环境变量 {env_name}，例如 {fallbacks[0]}")
+
+
+HBUILDERX = install_dir("HBUILDERX_HOME", r"D:\Apps\HBuilderX", r"D:\Program Files\HBuilderX")
+DEVECO = install_dir("DEVECO_HOME", r"D:\Program Files\Huawei\DevEco Studio", r"C:\Program Files\Huawei\DevEco Studio")
 
 UNI_CLI = HBUILDERX / "plugins" / "uniapp-cli-vite"
 HBX_NODE = HBUILDERX / "plugins" / "node" / "node.exe"
