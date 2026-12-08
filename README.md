@@ -29,10 +29,11 @@ asset-collector/
     photo-store.uts     拍照后立即落盘
   pages/ index import scan asset records settings
   components/ AssetField CandidateRow SummaryBar
+tools/make_import_csv.py  源表 → App 导入用 23 列 CSV，另出待补编号/重复编号清单（仅标准库 + openpyxl）
 tools/merge_offline.py  电脑端合并脚本（仅标准库）
 tools/gen_qrcode_labels.py  按财政编号批量生成二维码标签（qrcode + Pillow，PDF 自写）
 tools/verify_qr.mjs         用独立解码器 jsQR 回读二维码图片，核对内容
-tests/                  162 个 Vitest 用例 + 42 个 Python 用例 + 1 个 jsdom 核对表用例
+tests/                  172 个 Vitest 用例 + 53 个 Python 用例 + 1 个 jsdom 核对表用例
 docs/                   设计文档、实施计划、使用说明
 ```
 
@@ -42,12 +43,22 @@ docs/                   设计文档、实施计划、使用说明
 npm install
 npm run verify    # 静态检查 + 全部测试
 npm run check     # 19 个 .uts 按 TS 解析、10 个 .uvue 脚本块解析、view 标签配对、路由文件存在
-npm test          # 162 个用例
-npm run test:py   # 42 个用例（合并脚本 13 + 标签生成 29）
+npm test          # 172 个用例
+npm run test:py   # 53 个用例（合并脚本 13 + 标签生成 29 + 导入文件生成 11）
 npm run test:all  # 两个测试套件
 npm run verify:qr -- out/labels                              # 回读二维码
 npm run test:checklist -- out/labels/打印核对表.html          # jsdom 验证核对表交互
 ```
+
+## 导入文件（采集前必做）
+
+```bash
+python tools/make_import_csv.py --source "C:/Users/ASUS/Desktop/信息资产（新）xlsx(1).xlsx" --out out/import
+```
+
+产出 `out/import/资产清单_导入.csv`（23 列、UTF-8 BOM、RFC 4180）加三份清单：`待补编号.csv`、`重复编号.csv`、`导入报告.txt`。
+
+这份 CSV 同时是 App 的导入源和合并脚本的 `--baseline`，两边行号才对得上。脚本会回读自己写出的文件做校验（表头、行数、每行列数、BOM），校验不过直接以非 0 退出。
 
 ## 二维码标签
 
@@ -99,6 +110,9 @@ python tools/merge_offline.py \
 - 分享：先全部落盘再分享；用户取消分享时 ZIP 仍在，可重发。
 - 合并脚本：不同字段合并、同字段冲突不覆盖、同值不冲突、无照片记漏采、清单外汇总、同人取最新包、双人照片分目录不覆盖、支持 ZIP 包。
 - 真实基准清单端到端：用 `信息资产（新）xlsx(1).xlsx` 导出的 1616 行 CSV 跑过合并，输出 1616 行、29 列（23 原列 + 5 采集列 + 导入行号），列序未错位。
+- 导入文件生成：真实表 1616 行 → 1254 条有效编号、去重 1247 个、空编号 362 行、重复 6 组 13 行，与标签脚本统计逐项一致；回读校验通过。
+- 真实文件导入回归：把生成的 `资产清单_导入.csv` 直接喂给 App 的 `parseCsv` + `buildImport`，1616 行全部导入、每行 23 个字段无缺列、异常统计与标签脚本一致、首行行号 2、末行 1617。
+- 跨语言全链路演练：用 App 自己的 `buildExportPackages` 把真数据打成 ZIP（含 3 张照片、1 处字段修改），交给 `merge_offline.py` 合并 → 1616 行、3 条已采集、修改值落到正确行、1613 条进漏采清单、照片落到 `照片库/A`、行号与导入行号一致。这条链路不再靠人工假设。
 - 静态检查：19 个 `.uts`、10 个 `.uvue` 脚本块全部可解析，`<view>` 标签配对，`pages.json` 声明的 6 个页面都存在。（这只能挡住低级语法错误，不等于 HBuilderX 编译通过。）
 - 二维码标签：真实表 1616 行 → 1241 张标签，与表内统计一致（空 362、重复 6 组 13 行、编号不可用 0）；1241 张 PNG 用独立解码器 jsQR 逐张回读，内容与清单 100% 一致；PDF 每页 MediaBox 等于 50×30mm，内嵌图像字节与二维码矩阵一致，xref 偏移逐项校验通过；二维码实际边长 20.65–21.77mm（模块按 4 舍 5 入取整，避免取整丢格导致偏小）。
 - 打印进度：按 200 张一批拆成 7 个批次共 1241 页；回填 1-200 后进度 16.1%、下一张 201；再跑 `--only-unprinted` 输出 1041 页且首页就是第 201 张、不含已打的第 1 张；重新生成不覆盖已打印状态；`--limit` 与 `--only-unprinted` 都不改序号。
