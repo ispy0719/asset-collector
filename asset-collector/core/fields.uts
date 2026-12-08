@@ -1,0 +1,115 @@
+import type { FieldChange } from './store.uts'
+
+/** 只读字段：现场不允许修改，避免主键、金额和日期被误改。 */
+export const READ_ONLY_FIELDS: string[] = [
+  '归属',
+  '资产分类代码',
+  '资产编号',
+  '卡片编号',
+  '财政编号',
+  '价值类型',
+  '原值（单价）',
+  '估值（单价）',
+  '入账日期',
+  '发票日期',
+  '使用年限（月）',
+  '数量',
+  '计量单位'
+]
+
+/** 可编辑字段：现场盘点到的主要变更范围。 */
+export const EDITABLE_FIELDS: string[] = [
+  '资产名称',
+  '资产分类',
+  '使用状况',
+  '使用部门',
+  '管理部门',
+  '存放地点',
+  '规格型号',
+  '备注',
+  '待报'
+]
+
+export const ALL_FIELDS: string[] = READ_ONLY_FIELDS.concat(EDITABLE_FIELDS)
+
+export type PendingEdit = {
+  field: string
+  before: string
+  after: string
+}
+
+export type CommitResult = {
+  fields: Record<string, string>
+  changes: FieldChange[]
+}
+
+function isEditable(field: string): boolean {
+  return EDITABLE_FIELDS.indexOf(field) >= 0
+}
+
+function isKnown(field: string): boolean {
+  return ALL_FIELDS.indexOf(field) >= 0
+}
+
+/**
+ * 提交一批字段修改：只记录真正变化的字段，并返回新的字段对象。
+ * 只读字段或未知字段直接报错，不静默忽略。
+ */
+export function commitEdits(
+  fields: Record<string, string>,
+  edits: PendingEdit[],
+  importRow: number,
+  collectorId: string,
+  at: string
+): CommitResult {
+  const next: Record<string, string> = {}
+  for (let i: number = 0; i < ALL_FIELDS.length; i++) {
+    const name: string = ALL_FIELDS[i]
+    const value: string | undefined = fields[name]
+    if (value !== undefined) {
+      next[name] = value
+    }
+  }
+
+  const changes: FieldChange[] = []
+  for (let e: number = 0; e < edits.length; e++) {
+    const edit: PendingEdit = edits[e]
+    if (!isKnown(edit.field)) {
+      throw new Error('未知列：' + edit.field)
+    }
+    if (!isEditable(edit.field)) {
+      throw new Error('只读列不允许修改：' + edit.field)
+    }
+    const current: string | undefined = next[edit.field]
+    const before: string = current === undefined ? edit.before : current
+    if (before === edit.after) {
+      continue
+    }
+    next[edit.field] = edit.after
+    changes.push({
+      importRow,
+      field: edit.field,
+      before,
+      after: edit.after,
+      changedAt: at,
+      collectorId
+    } as FieldChange)
+  }
+
+  const result: CommitResult = { fields: next, changes }
+  return result
+}
+
+/** 多个采集人对同一字段给出不同最终值时才算冲突；一致则不冲突。 */
+export function isConflict(before: string, values: string[]): boolean {
+  if (values.length < 2) {
+    return false
+  }
+  const first: string = values[0]
+  for (let i: number = 1; i < values.length; i++) {
+    if (values[i] !== first) {
+      return true
+    }
+  }
+  return false
+}
