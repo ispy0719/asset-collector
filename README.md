@@ -32,7 +32,7 @@ asset-collector/
 tools/merge_offline.py  电脑端合并脚本（仅标准库）
 tools/gen_qrcode_labels.py  按财政编号批量生成二维码标签（qrcode + Pillow，PDF 自写）
 tools/verify_qr.mjs         用独立解码器 jsQR 回读二维码图片，核对内容
-tests/                  162 个 Vitest 用例 + 31 个 Python 用例
+tests/                  162 个 Vitest 用例 + 42 个 Python 用例 + 1 个 jsdom 核对表用例
 docs/                   设计文档、实施计划、使用说明
 ```
 
@@ -43,24 +43,41 @@ npm install
 npm run verify    # 静态检查 + 全部测试
 npm run check     # 19 个 .uts 按 TS 解析、10 个 .uvue 脚本块解析、view 标签配对、路由文件存在
 npm test          # 162 个用例
-npm run test:py   # 31 个用例（合并脚本 13 + 标签生成 18）
+npm run test:py   # 42 个用例（合并脚本 13 + 标签生成 29）
 npm run test:all  # 两个测试套件
-npm run verify:qr -- out/labels   # 回读已生成的二维码，核对内容
+npm run verify:qr -- out/labels                              # 回读二维码
+npm run test:checklist -- out/labels/打印核对表.html          # jsdom 验证核对表交互
 ```
 
 ## 二维码标签
 
 ```bash
-python tools/gen_qrcode_labels.py \
-  --source "C:/Users/ASUS/Desktop/信息资产（新）xlsx(1).xlsx" \
-  --out out/labels --label-size 50x30
+# 一次出整份 PDF
+python tools/gen_qrcode_labels.py --source "C:/Users/ASUS/Desktop/信息资产（新）xlsx(1).xlsx" --out out/labels
+
+# 每 200 张一批，适合标签机分批打印
+python tools/gen_qrcode_labels.py --source "..." --out out/labels --batch-size 200
 ```
 
-产出：`标签_打印.pdf`（一页一张，页面物理尺寸即标签尺寸）、`qr/*.png`、`标签清单.csv`、`异常_空编号.csv`、`异常_重复编号.csv`、`异常_编号不可用.csv`、`标签_预览.png`、`生成报告.txt`。
+产出：`标签_打印.pdf`（或 `批次/批次_0001-0200.pdf` 等）、`qr/*.png`、`标签清单.csv`（含打印状态/时间/批次）、`打印核对表.html`、`打印进度.txt`、三个异常清单、`标签_预览.png`、`生成报告.txt`。
 
 - 二维码内容 = 财政编号原值，与标签上印的编号一致。
 - 空编号不出标签；重复编号默认不出标签，只列清单待人工确认，确认后加 `--include-duplicates` 重跑。
 - 试打用 `--limit 10`；换标签纸用 `--label-size 40x30`。
+
+打印进度（避免重复打印或漏打）：
+
+```bash
+python tools/gen_qrcode_labels.py --out out/labels --mark-printed 1-200 --batch-label 批次_0001-0200
+python tools/gen_qrcode_labels.py --out out/labels --unmark 1-200      # 打错了撤销
+python tools/gen_qrcode_labels.py --out out/labels --status            # 只看进度
+python tools/gen_qrcode_labels.py --source "..." --out out/labels --only-unprinted --batch-size 200
+```
+
+- 分批文件按**序号区间**命名，剩余批次不会和已打批次重名。
+- 进度按**导入行号**保存在 `标签清单.csv` 里，重新生成不会丢。
+- `--only-unprinted` 只出剩余标签，序号仍从 1 起算，不会跳号。
+- `打印核对表.html` 可离线勾选、筛选、搜索，导出 `已打印序号.csv` 后直接丢给 `--mark-printed`。
 
 合并脚本样例（使用仓库内合成数据，不含真实资产）：
 
@@ -84,6 +101,8 @@ python tools/merge_offline.py \
 - 真实基准清单端到端：用 `信息资产（新）xlsx(1).xlsx` 导出的 1616 行 CSV 跑过合并，输出 1616 行、29 列（23 原列 + 5 采集列 + 导入行号），列序未错位。
 - 静态检查：19 个 `.uts`、10 个 `.uvue` 脚本块全部可解析，`<view>` 标签配对，`pages.json` 声明的 6 个页面都存在。（这只能挡住低级语法错误，不等于 HBuilderX 编译通过。）
 - 二维码标签：真实表 1616 行 → 1241 张标签，与表内统计一致（空 362、重复 6 组 13 行、编号不可用 0）；1241 张 PNG 用独立解码器 jsQR 逐张回读，内容与清单 100% 一致；PDF 每页 MediaBox 等于 50×30mm，内嵌图像字节与二维码矩阵一致，xref 偏移逐项校验通过；二维码实际边长 20.65–21.77mm（模块按 4 舍 5 入取整，避免取整丢格导致偏小）。
+- 打印进度：按 200 张一批拆成 7 个批次共 1241 页；回填 1-200 后进度 16.1%、下一张 201；再跑 `--only-unprinted` 输出 1041 页且首页就是第 201 张、不含已打的第 1 张；重新生成不覆盖已打印状态；`--limit` 与 `--only-unprinted` 都不改序号。
+- 核对表交互：jsdom 真实执行页面脚本，1241 行渲染、勾选写 localStorage、只看未打印、按编号搜索定位、批量标记、计数同步全部通过。
 
 ## 尚未验证（阻塞项）
 

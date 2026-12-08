@@ -10,9 +10,11 @@
     "test:all": "npm test && npm run test:py",
     "check": "node tools/check_static.mjs",
     "verify": "npm run check && npm run test:all",
-    "verify:qr": "node tools/verify_qr.mjs"
+    "verify:qr": "node tools/verify_qr.mjs",
+    "test:checklist": "node tests/test_checklist.mjs"
   },
   "devDependencies": {
+    "jsdom": "^31.0.1",
     "jsqr": "^1.4.0",
     "pngjs": "^7.0.0",
     "typescript": "^5.6.3",

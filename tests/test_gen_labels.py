@@ -176,6 +176,108 @@ class PdfTest(unittest.TestCase):
                              f"对象 {index} 的 xref 偏移不正确")
 
 
+class ProgressTest(unittest.TestCase):
+    """打印进度：分批、回填、只出未打印。"""
+
+    def setUp(self):
+        self.out = ROOT / "tests" / ".tmp" / "progress"
+        if self.out.exists():
+            for item in sorted(self.out.rglob("*"), reverse=True):
+                item.unlink() if item.is_file() else item.rmdir()
+        self.out.mkdir(parents=True, exist_ok=True)
+        self.source = ROOT / "tests" / "fixtures" / "assets-source.csv"
+
+    def generate(self, *extra):
+        return gen.main(["--source", str(self.source), "--out", str(self.out),
+                         "--include-duplicates", *extra])
+
+    def test_sequence_spec_ranges(self):
+        rows = [{"序号": str(index)} for index in range(1, 11)]
+        self.assertEqual(gen.parse_seq_spec("1-3,5", rows), [1, 2, 3, 5])
+        self.assertEqual(gen.parse_seq_spec("5-3", rows), [3, 4, 5])
+        self.assertEqual(gen.parse_seq_spec("2,2,2", rows), [2])
+        with self.assertRaises(SystemExit):
+            gen.parse_seq_spec("11", rows)
+
+    def test_sequence_spec_from_csv(self):
+        rows = [{"序号": str(index)} for index in range(1, 6)]
+        csv_path = self.out / "已打印序号.csv"
+        csv_path.write_text("序号\r\n2\r\n4\r\n", encoding="utf-8-sig")
+        self.assertEqual(gen.parse_seq_spec(str(csv_path), rows), [2, 4])
+
+    def test_batches_split_with_sequence_range_names(self):
+        self.generate("--batch-size", "2")
+        batches = sorted((self.out / "批次").glob("*.pdf"))
+        self.assertEqual([item.name for item in batches],
+                         ["批次_0001-0002.pdf", "批次_0003-0003.pdf"])
+        self.assertIn(b"/Count 2", batches[0].read_bytes())
+        self.assertIn(b"/Count 1", batches[1].read_bytes())
+        self.assertFalse((self.out / "标签_打印.pdf").exists(), "分批时不应同时留整份 PDF")
+
+    def test_mark_printed_updates_manifest(self):
+        self.generate()
+        gen.main(["--out", str(self.out), "--mark-printed", "1-2", "--batch-label", "批次01"])
+        rows = gen.read_manifest(self.out)
+        self.assertEqual([row["打印状态"] for row in rows], ["已打印", "已打印", "未打印"])
+        self.assertEqual(rows[0]["批次"], "批次01")
+        self.assertTrue(rows[0]["打印时间"])
+
+    def test_mark_is_idempotent_and_keeps_other_rows(self):
+        self.generate()
+        gen.main(["--out", str(self.out), "--mark-printed", "2"])
+        gen.main(["--out", str(self.out), "--mark-printed", "2"])
+        rows = gen.read_manifest(self.out)
+        self.assertEqual(sum(1 for row in rows if row["打印状态"] == "已打印"), 1)
+
+    def test_unmark_clears_stamp(self):
+        self.generate()
+        gen.main(["--out", str(self.out), "--mark-printed", "1"])
+        gen.main(["--out", str(self.out), "--unmark", "1"])
+        row = gen.read_manifest(self.out)[0]
+        self.assertEqual(row["打印状态"], "未打印")
+        self.assertEqual(row["打印时间"], "")
+
+    def test_progress_survives_regeneration(self):
+        self.generate()
+        gen.main(["--out", str(self.out), "--mark-printed", "1"])
+        self.generate()
+        rows = gen.read_manifest(self.out)
+        self.assertEqual(rows[0]["打印状态"], "已打印", "重新生成不应丢失打印进度")
+
+    def test_only_unprinted_outputs_remaining_and_keeps_sequence(self):
+        self.generate()
+        gen.main(["--out", str(self.out), "--mark-printed", "1-2"])
+        self.generate("--only-unprinted")
+        pdf = (self.out / "标签_打印_剩余.pdf").read_bytes()
+        self.assertIn(b"/Count 1", pdf)
+        rows = gen.read_manifest(self.out)
+        self.assertEqual(len(rows), 3, "清单仍应保留全部标签")
+        self.assertEqual(rows[2]["序号"], "3")
+        self.assertIn(b"(" + rows[2]["财政编号"].encode() + b") Tj", pdf)
+        self.assertFalse((self.out / "标签_打印.pdf").exists(), "剩下未打印时不应留整份 PDF")
+
+    def test_limit_does_not_renumber(self):
+        self.generate("--limit", "1")
+        pdf = (self.out / "标签_打印.pdf").read_bytes()
+        self.assertIn(b"/Count 1", pdf)
+        rows = gen.read_manifest(self.out)
+        self.assertEqual([row["序号"] for row in rows], ["1", "2", "3"])
+
+    def test_checklist_html_contains_codes_and_progress(self):
+        self.generate()
+        html = (self.out / "打印核对表.html").read_text(encoding="utf-8")
+        for row in gen.read_manifest(self.out):
+            self.assertIn(row["财政编号"], html)
+        self.assertIn("导出已打印序号 CSV", html)
+        self.assertIn("mark-printed", html)
+
+    def test_status_mode_needs_no_source(self):
+        self.generate()
+        code = gen.main(["--out", str(self.out), "--status"])
+        self.assertEqual(code, 0)
+        self.assertTrue((self.out / "打印进度.txt").exists())
+
+
 class EndToEndTest(unittest.TestCase):
     def test_fixture_produces_expected_files(self):
         out = ROOT / "tests" / ".tmp" / "labels_e2e"

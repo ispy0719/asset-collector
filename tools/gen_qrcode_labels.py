@@ -23,7 +23,7 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as _dt
-import math
+import json
 import sys
 import zlib
 from pathlib import Path
@@ -393,6 +393,318 @@ def write_csv(path: Path, header: list[str], rows: list[list[str]]) -> None:
         writer.writerows(rows)
 
 
+MANIFEST_NAME = "标签清单.csv"
+MANIFEST_HEADER = ["序号", COLUMN_ROW, CODE_COLUMN, "二维码内容", "图片文件名",
+                   "打印状态", "打印时间", "批次"]
+
+
+def read_manifest(out_dir: Path) -> list[dict]:
+    path = out_dir / MANIFEST_NAME
+    if not path.exists():
+        raise SystemExit(f"找不到 {path}，请先运行一次生成")
+    with path.open("r", encoding="utf-8-sig", newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def write_manifest(out_dir: Path, rows: list[dict]) -> None:
+    write_csv(out_dir / MANIFEST_NAME, MANIFEST_HEADER,
+              [[row.get(name, "") for name in MANIFEST_HEADER] for row in rows])
+
+
+def load_printed_status(out_dir: Path) -> dict[str, dict]:
+    """按导入行号读取已有打印状态，供重新生成时继承。"""
+    path = out_dir / MANIFEST_NAME
+    if not path.exists():
+        return {}
+    try:
+        with path.open("r", encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            return {
+                (row.get(COLUMN_ROW) or "").strip(): {
+                    "状态": (row.get("打印状态") or "").strip(),
+                    "时间": (row.get("打印时间") or "").strip(),
+                    "批次": (row.get("批次") or "").strip(),
+                }
+                for row in reader
+                if (row.get("打印状态") or "").strip()
+            }
+    except (OSError, csv.Error):
+        return {}
+
+
+def parse_seq_spec(spec: str, rows: list[dict]) -> list[int]:
+    """解析「1-200,205」或一个含「序号」列的 CSV 文件路径。"""
+    candidate = Path(spec).expanduser()
+    if spec.lower().endswith(".csv") and candidate.exists():
+        with candidate.open("r", encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            if "序号" not in (reader.fieldnames or []):
+                raise SystemExit(f"{candidate} 里没有「序号」列")
+            values = []
+            for row in reader:
+                text = (row.get("序号") or "").strip()
+                if text.isdigit():
+                    values.append(int(text))
+            return sorted(set(values))
+
+    total = len(rows)
+    result: list[int] = []
+    for chunk in spec.replace("，", ",").split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        if "-" in chunk:
+            left, _, right = chunk.partition("-")
+            if not (left.strip().isdigit() and right.strip().isdigit()):
+                raise SystemExit(f"无法识别的序号范围：{chunk}")
+            start, end = int(left), int(right)
+            if start > end:
+                start, end = end, start
+            result.extend(range(start, end + 1))
+        elif chunk.isdigit():
+            result.append(int(chunk))
+        else:
+            raise SystemExit(f"无法识别的序号：{chunk}")
+    unknown = [value for value in result if value < 1 or value > total]
+    if unknown:
+        raise SystemExit(f"序号超出范围 1-{total}：{unknown[:5]}")
+    return sorted(set(result))
+
+
+def mark_printed(out_dir: Path, spec: str, unmark: bool = False,
+                 batch: str = "") -> tuple[int, int]:
+    rows = read_manifest(out_dir)
+    seqs = parse_seq_spec(spec, rows)
+    stamp = _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    by_seq = {int(row["序号"]): row for row in rows if (row.get("序号") or "").isdigit()}
+    for seq in seqs:
+        row = by_seq.get(seq)
+        if row is None:
+            continue
+        if unmark:
+            row["打印状态"] = "未打印"
+            row["打印时间"] = ""
+            row["批次"] = ""
+        else:
+            row["打印状态"] = "已打印"
+            row["打印时间"] = stamp
+            row["批次"] = batch
+    write_manifest(out_dir, rows)
+    return len(seqs), sum(1 for row in rows if row.get("打印状态") == "已打印")
+
+
+def progress_summary(out_dir: Path) -> str:
+    rows = read_manifest(out_dir)
+    printed = [row for row in rows if row.get("打印状态") == "已打印"]
+    pending = len(rows) - len(printed)
+    batches: dict[str, int] = {}
+    for row in printed:
+        name = (row.get("批次") or "(未标记批次)").strip()
+        batches[name] = batches.get(name, 0) + 1
+    lines = [
+        f"标签总数：{len(rows)}",
+        f"已打印：{len(printed)}",
+        f"未打印：{pending}",
+        f"完成度：{len(printed) / len(rows) * 100:.1f}%" if rows else "完成度：0%",
+    ]
+    if batches:
+        lines.append("批次分布：")
+        for name in sorted(batches):
+            lines.append(f"  {name}：{batches[name]} 张")
+    if pending:
+        remaining = [int(row["序号"]) for row in rows if row.get("打印状态") != "已打印"]
+        lines.append(f"下一个未打印序号：{min(remaining)}")
+    return "\n".join(lines)
+
+
+def emit_checklist(path: Path, rows: list[dict], label_mm: tuple[float, float]) -> None:
+    """生成离线可勾选的打印核对表，勾选结果可导出为 CSV 供 --mark-printed 使用。"""
+    payload = [
+        {
+            "s": int(row["序号"]),
+            "r": row.get(COLUMN_ROW, ""),
+            "c": row.get(CODE_COLUMN, ""),
+            "p": 1 if row.get("打印状态") == "已打印" else 0,
+        }
+        for row in rows
+    ]
+    title = f"标签打印核对表（{label_mm[0]:g}×{label_mm[1]:g}mm，共 {len(rows)} 张）"
+    html = (
+        CHECKLIST_TEMPLATE
+        .replace("__TITLE__", title)
+        .replace("__TOTAL__", str(len(rows)))
+        .replace("__ROWS__", json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+    )
+    path.write_text(html, encoding="utf-8")
+
+
+CHECKLIST_TEMPLATE = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+:root { --line:#e3e6ea; --ink:#1b1f24; --dim:#6b7280; --ok:#1a7f37; --warn:#b45309; }
+* { box-sizing:border-box; }
+body { margin:0; padding:0 0 90px; font:14px/1.6 "Microsoft YaHei",system-ui,sans-serif; color:var(--ink); background:#f6f7f9; }
+header { position:sticky; top:0; z-index:5; background:#fff; border-bottom:1px solid var(--line); padding:14px 20px; }
+h1 { margin:0 0 10px; font-size:17px; font-weight:600; }
+.bar { height:8px; background:#eceef1; border-radius:4px; overflow:hidden; margin:8px 0; }
+.bar > i { display:block; height:100%; width:0; background:var(--ok); transition:width .2s; }
+.meta { display:flex; gap:18px; flex-wrap:wrap; color:var(--dim); font-size:13px; }
+.meta b { color:var(--ink); font-weight:600; }
+.actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+button { font:inherit; padding:6px 12px; border:1px solid var(--line); background:#fff; border-radius:6px; cursor:pointer; color:var(--ink); }
+button:hover { border-color:#9aa3ad; }
+button.primary { background:var(--ink); color:#fff; border-color:var(--ink); }
+input[type=search] { font:inherit; padding:6px 10px; border:1px solid var(--line); border-radius:6px; min-width:240px; }
+main { padding:14px 20px; }
+table { width:100%; border-collapse:collapse; background:#fff; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+th, td { padding:6px 10px; border-bottom:1px solid var(--line); text-align:left; }
+th { background:#fafbfc; font-weight:600; font-size:13px; color:var(--dim); position:sticky; top:0; }
+tbody tr:last-child td { border-bottom:none; }
+tbody tr.done td { background:#f3faf5; }
+td.num { color:var(--dim); width:64px; }
+td.code { font-family:Consolas,monospace; letter-spacing:.3px; }
+td.box { width:52px; }
+input[type=checkbox] { width:17px; height:17px; cursor:pointer; }
+.pill { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; }
+.pill.done { background:#e6f4ea; color:var(--ok); }
+.pill.todo { background:#fdf1e3; color:var(--warn); }
+footer { position:fixed; left:0; right:0; bottom:0; background:#fff; border-top:1px solid var(--line); padding:10px 20px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; font-size:13px; color:var(--dim); }
+</style>
+</head>
+<body>
+<header>
+  <h1>__TITLE__</h1>
+  <div class="bar"><i id="bar"></i></div>
+  <div class="meta">
+    <span>已打印 <b id="done">0</b></span>
+    <span>未打印 <b id="todo">0</b></span>
+    <span>完成度 <b id="rate">0%</b></span>
+  </div>
+  <div class="actions">
+    <input type="search" id="q" placeholder="搜索财政编号或序号，回车定位">
+    <button id="f-all">全部</button>
+    <button id="f-todo">只看未打印</button>
+    <button id="f-done">只看已打印</button>
+    <button id="mark-visible">把当前列表标为已打印</button>
+    <button id="clear">清空本地勾选</button>
+    <button class="primary" id="export">导出已打印序号 CSV</button>
+  </div>
+</header>
+<main>
+  <table>
+    <thead>
+      <tr><th class="box">已打印</th><th class="num">序号</th><th class="num">导入行号</th><th>财政编号</th><th>状态</th></tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+</main>
+<footer>
+  <span>勾选会保存在本机浏览器里；导出 CSV 后运行 <code>python tools/gen_qrcode_labels.py --out out/labels --mark-printed 已打印序号.csv</code> 回填到标签清单。</span>
+</footer>
+<script>
+const DATA = __ROWS__;
+const TOTAL = __TOTAL__;
+const KEY = 'asset-label-printed-' + TOTAL + '-' + (DATA[0] ? DATA[0].c : '');
+const state = new Map(DATA.map(r => [r.s, r.p === 1]));
+try {
+  const saved = JSON.parse(localStorage.getItem(KEY) || '{}');
+  for (const k of Object.keys(saved)) { if (state.has(Number(k))) state.set(Number(k), !!saved[k]); }
+} catch (e) {}
+function persist() {
+  const obj = {};
+  for (const [k, v] of state) obj[k] = v ? 1 : 0;
+  localStorage.setItem(KEY, JSON.stringify(obj));
+}
+const tbody = document.getElementById('rows');
+const q = document.getElementById('q');
+let filter = 'all';
+
+function counts() {
+  let done = 0;
+  for (const v of state.values()) if (v) done++;
+  return { done, todo: TOTAL - done };
+}
+function refreshCounts() {
+  const { done, todo } = counts();
+  document.getElementById('done').textContent = done;
+  document.getElementById('todo').textContent = todo;
+  document.getElementById('rate').textContent = (TOTAL ? (done / TOTAL * 100).toFixed(1) : '0') + '%';
+  document.getElementById('bar').style.width = (TOTAL ? done / TOTAL * 100 : 0) + '%';
+}
+function matches(row) {
+  const isDone = state.get(row.s);
+  if (filter === 'todo' && isDone) return false;
+  if (filter === 'done' && !isDone) return false;
+  const key = q.value.trim();
+  if (!key) return true;
+  return row.c.includes(key) || String(row.s) === key;
+}
+function render() {
+  const frag = document.createDocumentFragment();
+  for (const row of DATA) {
+    if (!matches(row)) continue;
+    const tr = document.createElement('tr');
+    const isDone = state.get(row.s);
+    if (isDone) tr.className = 'done';
+    tr.dataset.seq = row.s;
+    tr.innerHTML = '<td class="box"><input type="checkbox" ' + (isDone ? 'checked' : '') + '></td>'
+      + '<td class="num">' + row.s + '</td>'
+      + '<td class="num">' + row.r + '</td>'
+      + '<td class="code">' + row.c + '</td>'
+      + '<td><span class="pill ' + (isDone ? 'done' : 'todo') + '">' + (isDone ? '已打印' : '未打印') + '</span></td>';
+    frag.appendChild(tr);
+  }
+  tbody.replaceChildren(frag);
+  refreshCounts();
+}
+tbody.addEventListener('change', function (event) {
+  const box = event.target;
+  if (!box.matches('input[type=checkbox]')) return;
+  const tr = box.closest('tr');
+  const seq = Number(tr.dataset.seq);
+  state.set(seq, box.checked);
+  tr.classList.toggle('done', box.checked);
+  tr.querySelector('.pill').className = 'pill ' + (box.checked ? 'done' : 'todo');
+  tr.querySelector('.pill').textContent = box.checked ? '已打印' : '未打印';
+  persist();
+  refreshCounts();
+});
+document.getElementById('f-all').onclick = function () { filter = 'all'; render(); };
+document.getElementById('f-todo').onclick = function () { filter = 'todo'; render(); };
+document.getElementById('f-done').onclick = function () { filter = 'done'; render(); };
+q.addEventListener('input', render);
+document.getElementById('mark-visible').onclick = function () {
+  for (const row of DATA) if (matches(row)) state.set(row.s, true);
+  persist(); render();
+};
+document.getElementById('clear').onclick = function () {
+  if (!confirm('清空本地勾选？已导出过 CSV 的不受影响。')) return;
+  localStorage.removeItem(KEY);
+  for (const row of DATA) state.set(row.s, row.p === 1);
+  render();
+};
+document.getElementById('export').onclick = function () {
+  const printed = DATA.filter(r => state.get(r.s)).map(r => r.s);
+  const lines = ['序号'].concat(printed.map(String));
+  const blob = new Blob(['\\uFEFF' + lines.join('\\r\\n') + '\\r\\n'], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = '已打印序号.csv';
+  a.click();
+  URL.revokeObjectURL(url);
+};
+render();
+</script>
+</body>
+</html>
+"""
+
+
 def parse_size(text: str) -> tuple[float, float]:
     try:
         width, height = text.lower().replace(" ", "").split("x")
@@ -404,9 +716,45 @@ def parse_size(text: str) -> tuple[float, float]:
     return size
 
 
+def clean_outputs(out_dir: Path) -> None:
+    """清掉上一轮的打印文件，避免新旧 PDF 混在一起被重复打印。"""
+    for name in ("标签_打印.pdf", "标签_打印_剩余.pdf"):
+        target = out_dir / name
+        if target.exists():
+            target.unlink()
+    batches = out_dir / "批次"
+    if batches.exists():
+        for item in batches.iterdir():
+            if item.is_file():
+                item.unlink()
+        batches.rmdir()
+
+
+def emit_batches(out_dir: Path, labels: list[dict], batch_size: int,
+                 label_mm: tuple[float, float], dpi: int, margin: float,
+                 text_mm: float) -> list[str]:
+    batches_dir = out_dir / "批次"
+    batches_dir.mkdir(parents=True, exist_ok=True)
+    names: list[str] = []
+    for index in range(0, len(labels), batch_size):
+        chunk = labels[index:index + batch_size]
+        start = chunk[0]["seq"]
+        end = chunk[-1]["seq"]
+        stem = f"批次_{start:04d}-{end:04d}"
+        emit_label_pdf(batches_dir / f"{stem}.pdf", chunk, label_mm, dpi, margin, text_mm)
+        write_csv(
+            batches_dir / f"{stem}_清单.csv",
+            ["页序", "序号", COLUMN_ROW, CODE_COLUMN],
+            [[str(position), str(label["seq"]), str(label["row"]), label["code"]]
+             for position, label in enumerate(chunk, start=1)],
+        )
+        names.append(f"{stem}.pdf")
+    return names
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="按财政编号批量生成二维码标签")
-    parser.add_argument("--source", required=True, help="xlsx 或 csv 路径")
+    parser = argparse.ArgumentParser(description="按财政编号批量生成二维码标签，并跟踪打印进度")
+    parser.add_argument("--source", default=None, help="xlsx 或 csv 路径（只看进度时可省略）")
     parser.add_argument("--sheet", default=None, help="工作表名，缺省取第一个")
     parser.add_argument("--out", required=True, help="输出目录")
     parser.add_argument("--label-size", default="50x30", help="标签毫米尺寸，默认 50x30")
@@ -419,14 +767,44 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit", type=int, default=0, help="只生成前 N 张，用于试打")
     parser.add_argument("--preview-count", type=int, default=6,
                         help="生成多少张版式预览图，默认 6，0 为不生成")
+    parser.add_argument("--batch-size", type=int, default=0,
+                        help="每批张数；大于 0 时按批输出到 批次/ 目录，默认一次一整个 PDF")
+    parser.add_argument("--only-unprinted", action="store_true",
+                        help="只输出还没标记打印的标签")
+    parser.add_argument("--mark-printed", default=None,
+                        help="回填已打印：序号范围如 1-200,205，或含「序号」列的 CSV")
+    parser.add_argument("--unmark", default=None, help="撤销已打印标记，格式同 --mark-printed")
+    parser.add_argument("--batch-label", default="", help="回填时记录的批次名，如 批次01")
+    parser.add_argument("--status", action="store_true", help="只看打印进度，不生成文件")
     parser.add_argument("--dry-run", action="store_true", help="只统计，不生成文件")
     args = parser.parse_args(argv)
+
+    out_dir = Path(args.out).expanduser()
+    label_mm = parse_size(args.label_size)
+
+    did_progress = False
+    if args.mark_printed:
+        count, done = mark_printed(out_dir, args.mark_printed, unmark=False,
+                                   batch=args.batch_label)
+        print(f"已标记打印 {count} 张，累计已打印 {done} 张")
+        did_progress = True
+    if args.unmark:
+        count, done = mark_printed(out_dir, args.unmark, unmark=True)
+        print(f"已撤销 {count} 张的打印标记，累计已打印 {done} 张")
+        did_progress = True
+
+    if args.source is None:
+        if not (args.status or did_progress):
+            parser.error("需要 --source，或使用 --status / --mark-printed / --unmark")
+        if args.status or did_progress:
+            summary = progress_summary(out_dir)
+            print(summary)
+            (out_dir / "打印进度.txt").write_text(summary + "\n", encoding="utf-8")
+        return 0
 
     source = Path(args.source).expanduser()
     if not source.exists():
         raise SystemExit(f"找不到文件：{source}")
-    out_dir = Path(args.out).expanduser()
-    label_mm = parse_size(args.label_size)
 
     header, rows = read_rows(source, args.sheet)
     column = locate_column(header)
@@ -449,48 +827,84 @@ def main(argv: list[str] | None = None) -> int:
                 usable.append(record)
 
     usable.sort(key=lambda item: item["row"])
-    if args.limit > 0:
-        usable = usable[: args.limit]
-
     duplicate_groups = sum(1 for count in groups["counts"].values() if count > 1)
     print(f"数据行：{len(rows)}")
     print(f"有效唯一编号：{len(groups['valid'])}")
     print(f"空编号：{len(groups['empty'])}")
     print(f"重复编号：{duplicate_groups} 组，涉及 {len(groups['duplicated'])} 行")
-    print(f"本次出标签：{len(usable)} 张")
 
     if args.dry_run:
+        print(f"本次可出标签：{len(usable)} 张")
         return 0
 
-    qr_dir = out_dir / "qr"
-    qr_dir.mkdir(parents=True, exist_ok=True)
-
+    previous = load_printed_status(out_dir)
     labels: list[dict] = []
-    manifest_rows: list[list[str]] = []
     for index, record in enumerate(usable, start=1):
-        matrix = build_matrix(record["code"])
+        saved = previous.get(str(record["row"]), {})
+        labels.append({
+            "seq": index,
+            "row": record["row"],
+            "code": record["code"],
+            "printed": saved.get("状态") == "已打印",
+            "time": saved.get("时间", ""),
+            "batch": saved.get("批次", ""),
+        })
+
+    output_labels = labels[: args.limit] if args.limit > 0 else list(labels)
+    if args.only_unprinted:
+        output_labels = [item for item in output_labels if not item["printed"]]
+    print(f"标签总数：{len(labels)}，已打印：{sum(1 for item in labels if item['printed'])}")
+    print(f"本次输出：{len(output_labels)} 张")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    clean_outputs(out_dir)
+    qr_dir = out_dir / "qr"
+    qr_dir.mkdir(exist_ok=True)
+
+    qr_sizes = []
+    for item in output_labels:
+        matrix = build_matrix(item["code"])
         qr_limit = min(label_mm[0] - 2 * args.margin,
                        label_mm[1] - 2 * args.margin - args.text_height)
         per_module, qr_mm = scale_pixels(matrix, qr_limit, args.dpi,
                                          max_mm=label_mm[1] - 2 * args.margin)
         side_px, _, data = packed_rows(matrix, per_module)
-        png_name = f"{index:05d}_{record['code']}.png"
+        png_name = f"{item['seq']:05d}_{item['code']}.png"
         write_png(qr_dir / png_name, side_px, data, args.dpi)
-        labels.append({"code": record["code"], "row": record["row"], "qr_mm": qr_mm, "png": png_name})
-        manifest_rows.append([
-            str(index), str(record["row"]), record["code"], record["code"], png_name, "未打印"
-        ])
+        item["png"] = png_name
+        qr_sizes.append(round(qr_mm, 2))
 
-    emit_label_pdf(out_dir / "标签_打印.pdf", labels, label_mm, args.dpi, args.margin,
-                   args.text_height)
+    batch_files: list[str] = []
+    if output_labels:
+        if args.batch_size > 0:
+            batch_files = emit_batches(out_dir, output_labels, args.batch_size, label_mm,
+                                       args.dpi, args.margin, args.text_height)
+        else:
+            name = "标签_打印_剩余.pdf" if args.only_unprinted else "标签_打印.pdf"
+            emit_label_pdf(out_dir / name, output_labels, label_mm, args.dpi, args.margin,
+                           args.text_height)
+            batch_files = [name]
 
-    if args.preview_count > 0 and labels:
-        emit_preview(out_dir / "标签_预览.png", labels[: args.preview_count], label_mm,
-                     args.dpi, args.margin, args.text_height)
+        if args.preview_count > 0:
+            emit_preview(out_dir / "标签_预览.png", output_labels[: args.preview_count],
+                         label_mm, args.dpi, args.margin, args.text_height)
 
-    write_csv(out_dir / "标签清单.csv",
-              ["序号", COLUMN_ROW, CODE_COLUMN, "二维码内容", "图片文件名", "打印状态"],
-              manifest_rows)
+    manifest_rows = [
+        {
+            "序号": str(item["seq"]),
+            COLUMN_ROW: str(item["row"]),
+            CODE_COLUMN: item["code"],
+            "二维码内容": item["code"],
+            "图片文件名": item.get("png", ""),
+            "打印状态": "已打印" if item["printed"] else "未打印",
+            "打印时间": item["time"],
+            "批次": item["batch"],
+        }
+        for item in labels
+    ]
+    write_manifest(out_dir, manifest_rows)
+    emit_checklist(out_dir / "打印核对表.html", manifest_rows, label_mm)
+
     write_csv(out_dir / "异常_空编号.csv",
               [COLUMN_ROW, CODE_COLUMN, "说明"],
               [[str(item["row"]), "", "财政编号为空，未生成标签"] for item in groups["empty"]])
@@ -502,7 +916,8 @@ def main(argv: list[str] | None = None) -> int:
                for item in groups["duplicated"]])
     write_csv(out_dir / "异常_编号不可用.csv", [COLUMN_ROW, CODE_COLUMN, "原因"], rejected)
 
-    qr_sizes = sorted({round(item["qr_mm"], 2) for item in labels})
+    printed_count = sum(1 for item in labels if item["printed"])
+    unique_sizes = sorted(set(qr_sizes))
     report = [
         f"数据源：{source}",
         f"生成时间：{_dt.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
@@ -513,16 +928,25 @@ def main(argv: list[str] | None = None) -> int:
         f"重复编号：{duplicate_groups} 组 / {len(groups['duplicated'])} 行 "
         f"({'已出标签' if args.include_duplicates else '未出标签，见异常_重复编号.csv'})",
         f"编号不可用：{len(rejected)} 行",
-        f"本次出标签：{len(labels)} 张",
-        f"二维码实际边长：{('、'.join(str(x) for x in qr_sizes) or '无')} mm",
+        f"标签总数：{len(labels)}",
+        f"已打印：{printed_count}",
+        f"本次输出：{len(output_labels)} 张",
+        f"二维码实际边长：{('、'.join(str(x) for x in unique_sizes) or '无')} mm",
         "",
-        "核对方式：标签清单.csv 的序号应与 标签_打印.pdf 的页序一致。",
+        "核对方式：标签清单.csv 的序号应与 PDF 页序一致；分批时看 批次/批次NN_清单.csv 的页序。",
         "重复编号默认不出标签；确认后可加 --include-duplicates 重跑。",
+        "打印完成后用 --mark-printed 回填，避免重复打印或漏打。",
     ]
     (out_dir / "生成报告.txt").write_text("\n".join(report) + "\n", encoding="utf-8")
 
+    summary = progress_summary(out_dir)
+    (out_dir / "打印进度.txt").write_text(summary + "\n", encoding="utf-8")
+
     print(f"输出目录：{out_dir}")
-    print(f"PDF 页数：{len(labels)}，二维码边长：{qr_sizes}")
+    if batch_files:
+        print(f"打印文件：{'、'.join(batch_files)}")
+    print(f"二维码边长：{unique_sizes}")
+    print(summary)
     return 0
 
 
