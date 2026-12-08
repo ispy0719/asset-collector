@@ -1,0 +1,11 @@
+node_modules/
+dist/
+unpackage/
+.hbuilderx/
+tools/__pycache__/
+tests/__pycache__/
+__pycache__/
+tests/fixtures/packages/
+tests/fixtures/merge_out/
+*.log
+.DS_Store
