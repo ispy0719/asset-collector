@@ -30,7 +30,9 @@ asset-collector/
   pages/ index import scan asset records settings
   components/ AssetField CandidateRow SummaryBar
 tools/merge_offline.py  电脑端合并脚本（仅标准库）
-tests/                  162 个 Vitest 用例 + 13 个 Python 用例
+tools/gen_qrcode_labels.py  按财政编号批量生成二维码标签（qrcode + Pillow，PDF 自写）
+tools/verify_qr.mjs         用独立解码器 jsQR 回读二维码图片，核对内容
+tests/                  162 个 Vitest 用例 + 31 个 Python 用例
 docs/                   设计文档、实施计划、使用说明
 ```
 
@@ -41,9 +43,24 @@ npm install
 npm run verify    # 静态检查 + 全部测试
 npm run check     # 19 个 .uts 按 TS 解析、10 个 .uvue 脚本块解析、view 标签配对、路由文件存在
 npm test          # 162 个用例
-npm run test:py   # 13 个用例
+npm run test:py   # 31 个用例（合并脚本 13 + 标签生成 18）
 npm run test:all  # 两个测试套件
+npm run verify:qr -- out/labels   # 回读已生成的二维码，核对内容
 ```
+
+## 二维码标签
+
+```bash
+python tools/gen_qrcode_labels.py \
+  --source "C:/Users/ASUS/Desktop/信息资产（新）xlsx(1).xlsx" \
+  --out out/labels --label-size 50x30
+```
+
+产出：`标签_打印.pdf`（一页一张，页面物理尺寸即标签尺寸）、`qr/*.png`、`标签清单.csv`、`异常_空编号.csv`、`异常_重复编号.csv`、`异常_编号不可用.csv`、`标签_预览.png`、`生成报告.txt`。
+
+- 二维码内容 = 财政编号原值，与标签上印的编号一致。
+- 空编号不出标签；重复编号默认不出标签，只列清单待人工确认，确认后加 `--include-duplicates` 重跑。
+- 试打用 `--limit 10`；换标签纸用 `--label-size 40x30`。
 
 合并脚本样例（使用仓库内合成数据，不含真实资产）：
 
@@ -66,6 +83,7 @@ python tools/merge_offline.py \
 - 合并脚本：不同字段合并、同字段冲突不覆盖、同值不冲突、无照片记漏采、清单外汇总、同人取最新包、双人照片分目录不覆盖、支持 ZIP 包。
 - 真实基准清单端到端：用 `信息资产（新）xlsx(1).xlsx` 导出的 1616 行 CSV 跑过合并，输出 1616 行、29 列（23 原列 + 5 采集列 + 导入行号），列序未错位。
 - 静态检查：19 个 `.uts`、10 个 `.uvue` 脚本块全部可解析，`<view>` 标签配对，`pages.json` 声明的 6 个页面都存在。（这只能挡住低级语法错误，不等于 HBuilderX 编译通过。）
+- 二维码标签：真实表 1616 行 → 1241 张标签，与表内统计一致（空 362、重复 6 组 13 行、编号不可用 0）；1241 张 PNG 用独立解码器 jsQR 逐张回读，内容与清单 100% 一致；PDF 每页 MediaBox 等于 50×30mm，内嵌图像字节与二维码矩阵一致，xref 偏移逐项校验通过；二维码实际边长 20.65–21.77mm（模块按 4 舍 5 入取整，避免取整丢格导致偏小）。
 
 ## 尚未验证（阻塞项）
 
