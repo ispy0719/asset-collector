@@ -81,17 +81,22 @@ python tools/gen_qrcode_labels.py --source "信息资产（新）xlsx(1).xlsx" -
 ### 4. 出安装包（可选）
 
 ```bash
-python tools/build_harmony_hap.py            # 一次性构建，不留中间工程
-python tools/build_harmony_hap.py --keep-project   # 保留工程，便于在 DevEco 里打开签名
-python tools/build_harmony_hap.py --sign "<DevEco 工程>/.sign/sign-config.json5"   # 直接出可装机的签名包
+python tools/build_harmony_hap.py            # 一次性构建，产物在 out/harmony-build/，约 13.2 MB 未签名 HAP
 ```
 
-`--sign` 会读 DevEco 自动签名生成的配置，按 profile 里绑定的包名出包（不等同于 `--bundle`），
-末尾打印可直接执行的 `hdc install` 命令。
+产物 `out/hap/财政资产采集-0.1.0-unsigned.hap`。**未签名装不上真机**。
 
-产物 `out/hap/财政资产采集-0.1.0-unsigned.hap`，约 13.2 MB。**未签名装不上真机**，签名只能在 DevEco Studio 里用华为账号做。构建原理、模板选择等三个已知坑、签名步骤，全在 [docs/鸿蒙构建说明.md](docs/鸿蒙构建说明.md)。
+签名分两步（本机实测可行，勿用 `--sign`）：
+1. 在 DevEco Studio 打开 `out/harmony-build/` 工程，用华为账号 + 真机「自动生成签名」，
+   证书/私钥/描述文件会落到 `~/.ohos/config/`，工程的 `build-profile.json5` 里会出现 `app.signingConfigs`。
+2. 用 DevEco 自带的 `hap-sign-tool.jar` 直签已打包的未签名 HAP（命令行 hvigor 拿不到 DevEco 的解密口令，
+   直接跑 `assembleHap` 会在 SignHap 报 11014003）。命令示例、口令解密与 `hdc install` 安装步骤见
+   [docs/鸿蒙构建说明.md](docs/鸿蒙构建说明.md) 第五节。
 
-Android 没有命令行脚本，只能走 HBuilderX 界面「发行 → 原生 App-云打包」，或自备 Android SDK 本地打包。
+构建原理、模板选择等三个已知坑也都在 [docs/鸿蒙构建说明.md](docs/鸿蒙构建说明.md)。
+
+Android 已有离线打包脚本 `tools/build_android_apk.py`（DCloud 官方 SDK 模板 → 可安装 APK，含测试签名），
+前置 SDK/CLI/JDK 齐备时可跑；截至 2026-12-09 尚未在本机实跑产出，状态见下方构建状态表。
 
 ## 目录结构
 
@@ -235,11 +240,12 @@ python tools/merge_offline.py \
 
 | 目标 | 状态 | 依据 / 阻塞点 |
 | --- | --- | --- |
-| 鸿蒙 HAP | ✅ 已产出 | `out/hap/财政资产采集-0.1.0-unsigned.hap`，13.2 MB，77 条目，bundleName `uni.uniappx.aef491b`，minAPI 14 / targetAPI 20，权限 CAMERA + INTERNET |
+| 鸿蒙 HAP（未签名） | ✅ 已产出 | `out/hap/财政资产采集-0.1.0-unsigned.hap`，13.5 MB，88 条目，含 xls/xlsx 导入模块，bundleName `uni.uniappx.aef491b`，minAPI 14 / targetAPI 20，权限 CAMERA + INTERNET |
+| 鸿蒙 HAP（已签名） | ✅ 已产出并校验 | `out/hap/财政资产采集-0.1.0-signed.hap`，13.6 MB。`hap-sign-tool.jar` 直签，`verify-app` 通过：摘要校验 true、权限签名成功、证书链有效（调试证书有效期 14 天）。安装：`hdc install "out/hap/财政资产采集-0.1.0-signed.hap"` |
 | uni-app x 编译 | ✅ 通过 | HBuilderX 5.38 编译器 VDOM 模式，产物 import `@dcloudio/uni-app-x-runtime`，套 `project-x.zip` 模板 |
-| 鸿蒙真机安装 | ✅ 已验证 | 已签名包装进 ALN-AL10（OpenHarmony 7.0.0.111 / API 26）并正常启动。签名用 `--sign` 接 DevEco 生成的 `.sign/sign-config.json5`，见 [docs/鸿蒙构建说明.md](docs/鸿蒙构建说明.md) 第五节 |
+| 鸿蒙真机安装 | ✅ 已验证 | 已签名包装进 ALN-AL10（OpenHarmony 7.0.0.111 / API 26）并正常启动。当前签名包用 `hap-sign-tool.jar` 直签，见 [docs/鸿蒙构建说明.md](docs/鸿蒙构建说明.md) 第五节 |
 | 扫码 / 拍照 / 导出发送 | ⚠️ 部分验证 | 生成 ZIP、手动编号查资产均已通过；系统分享面板在鸿蒙上不显示微信（已改为多通道发送，待真机复验）；扫码要真二维码、拍照要按快门，需人工过一次 |
-| Android APK | ❌ 未产出 | 本机已装 JDK 17 + Android SDK，但还缺命令行打包方式（uni-app x 出 APK 需 DCloud 账号或离线打包工程） |
+| Android APK | ⚠️ 脚本已就绪、未验证产出 | `tools/build_android_apk.py` 已实现（DCloud 离线 SDK → 可安装 APK，含测试签名），前置 SDK/CLI/JDK 路径可用参数覆盖；截至 2026-12-09 尚未实跑产出 APK |
 | iOS IPA | ❌ 无法产出 | Windows 环境 + 无 Apple 证书，需 macOS 或云打包 |
 
 编译期踩到的坑已经修完并有记录（`.uvue` 只支持 class 选择器不支持 `page {}`、bundleName 必须三段、编译产物必须放 `resfile/uni-app-x/apps/HBuilder/www/`、改过 `build-profile.json5` 后必须删 `entry/build`），细节见 `docs/鸿蒙构建说明.md`。
