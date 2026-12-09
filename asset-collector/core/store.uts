@@ -54,13 +54,13 @@ export type AppState = {
  */
 export function collectorIdError(value: string): string | null {
   const trimmed: string = value.trim()
-  if (trimmed.length === 0) {
+  if (trimmed.length == 0) {
     return '人员代号不能为空'
   }
   if (trimmed.length > COLLECTOR_ID_MAX_LENGTH) {
     return '人员代号不能超过 ' + COLLECTOR_ID_MAX_LENGTH.toString() + ' 个字符'
   }
-  if (trimmed !== value) {
+  if (trimmed != value) {
     return '人员代号首尾不能有空格'
   }
   for (let i: number = 0; i < value.length; i++) {
@@ -68,8 +68,8 @@ export function collectorIdError(value: string): string | null {
     const isDigit: boolean = c >= 48 && c <= 57
     const isUpper: boolean = c >= 65 && c <= 90
     const isLower: boolean = c >= 97 && c <= 122
-    const isDash: boolean = c === 45
-    const isUnderscore: boolean = c === 95
+    const isDash: boolean = c == 45
+    const isUnderscore: boolean = c == 95
     if (!(isDigit || isUpper || isLower || isDash || isUnderscore)) {
       return '人员代号只能使用字母、数字、下划线或短横线'
     }
@@ -110,7 +110,7 @@ function copyState(state: AppState): AppState {
 
 export function setCollectorId(state: AppState, value: string): AppState {
   const error: string | null = collectorIdError(value)
-  if (error !== null) {
+  if (error != null) {
     throw new Error(error)
   }
   const next: AppState = copyState(state)
@@ -147,7 +147,7 @@ export function addPhoto(state: AppState, importRow: number, photo: PhotoRef): A
 
   for (let i: number = 0; i < state.records.length; i++) {
     const record: CollectionRecord = state.records[i]
-    if (record.importRow !== importRow) {
+    if (record.importRow != importRow) {
       records.push(record)
       continue
     }
@@ -161,7 +161,7 @@ export function addPhoto(state: AppState, importRow: number, photo: PhotoRef): A
       importRow: record.importRow,
       status: '已采集',
       photos,
-      collectedAt: record.collectedAt === null ? photo.takenAt : record.collectedAt,
+      collectedAt: record.collectedAt == null ? photo.takenAt : record.collectedAt,
       remark: record.remark
     } as CollectionRecord)
   }
@@ -190,17 +190,17 @@ export function removePhoto(state: AppState, importRow: number, fileName: string
   const records: CollectionRecord[] = []
   for (let i: number = 0; i < state.records.length; i++) {
     const record: CollectionRecord = state.records[i]
-    if (record.importRow !== importRow) {
+    if (record.importRow != importRow) {
       records.push(record)
       continue
     }
     const photos: PhotoRef[] = []
     for (let p: number = 0; p < record.photos.length; p++) {
-      if (record.photos[p].fileName !== fileName) {
+      if (record.photos[p].fileName != fileName) {
         photos.push(record.photos[p])
       }
     }
-    if (photos.length === record.photos.length) {
+    if (photos.length == record.photos.length) {
       // 这张本来就不在这个记录里，原样保留
       records.push(record)
       continue
@@ -221,7 +221,7 @@ export function removeRecord(state: AppState, importRow: number): AppState {
   const next: AppState = copyState(state)
   const records: CollectionRecord[] = []
   for (let i: number = 0; i < state.records.length; i++) {
-    if (state.records[i].importRow !== importRow) {
+    if (state.records[i].importRow != importRow) {
       records.push(state.records[i])
     }
   }
@@ -248,7 +248,7 @@ export function replaceAssetFields(
   const assets: ImportedAsset[] = []
   for (let i: number = 0; i < state.assets.length; i++) {
     const asset: ImportedAsset = state.assets[i]
-    if (asset.importRow === importRow) {
+    if (asset.importRow == importRow) {
       assets.push({ importRow: asset.importRow, code: asset.code, fields })
     } else {
       assets.push(asset)
@@ -268,7 +268,7 @@ export function replaceAssetFields(
 
 export function findAsset(state: AppState, importRow: number): ImportedAsset | null {
   for (let i: number = 0; i < state.assets.length; i++) {
-    if (state.assets[i].importRow === importRow) {
+    if (state.assets[i].importRow == importRow) {
       return state.assets[i]
     }
   }
@@ -277,12 +277,12 @@ export function findAsset(state: AppState, importRow: number): ImportedAsset | n
 
 /** 同一财政编号在清单里出现的次数，用于判断照片名是否要加资产编号后缀。 */
 export function countSameCode(state: AppState, code: string): number {
-  if (code.length === 0) {
+  if (code.length == 0) {
     return 1
   }
   let count: number = 0
   for (let i: number = 0; i < state.assets.length; i++) {
-    if (state.assets[i].code === code) {
+    if (state.assets[i].code == code) {
       count += 1
     }
   }
@@ -291,7 +291,7 @@ export function countSameCode(state: AppState, code: string): number {
 
 export function findRecord(state: AppState, importRow: number): CollectionRecord | null {
   for (let i: number = 0; i < state.records.length; i++) {
-    if (state.records[i].importRow === importRow) {
+    if (state.records[i].importRow == importRow) {
       return state.records[i]
     }
   }
@@ -301,7 +301,7 @@ export function findRecord(state: AppState, importRow: number): CollectionRecord
 export function countChangesFor(state: AppState, importRow: number): number {
   let count: number = 0
   for (let i: number = 0; i < state.changes.length; i++) {
-    if (state.changes[i].importRow === importRow) {
+    if (state.changes[i].importRow == importRow) {
       count += 1
     }
   }

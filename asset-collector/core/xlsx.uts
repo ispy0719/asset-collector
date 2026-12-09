@@ -1,4 +1,5 @@
 import type { CsvTable } from './types.uts'
+import { dlog } from '../platform/dlog.uts'
 
 import { listEntries } from './zip-read.uts'
 
@@ -73,7 +74,7 @@ function parseStyles(xml: string | null): CellStyle[] {
 
   const styles: CellStyle[] = []
 
-  if (xml === null) {
+  if (xml == null) {
 
     return styles
 
@@ -93,9 +94,9 @@ function parseStyles(xml: string | null): CellStyle[] {
 
     const tag: XmlTag | null = nextTag(xml, pos)
 
-    if (tag === null) break
+    if (tag == null) break
 
-    if (!tag.end && tag.name === 'numFmt') {
+    if (!tag.end && tag.name == 'numFmt') {
 
       const id: string = attrOf(tag, 'numFmtId')
 
@@ -137,9 +138,9 @@ function parseStyles(xml: string | null): CellStyle[] {
 
     const tag: XmlTag | null = nextTag(block, pos)
 
-    if (tag === null) break
+    if (tag == null) break
 
-    if (!tag.end && tag.name === 'xf') {
+    if (!tag.end && tag.name == 'xf') {
 
       const idText: string = attrOf(tag, 'numFmtId')
 
@@ -179,7 +180,7 @@ function parseSharedStrings(xml: string | null): string[] {
 
   const list: string[] = []
 
-  if (xml === null) {
+  if (xml == null) {
 
     return list
 
@@ -205,7 +206,7 @@ function parseSharedStrings(xml: string | null): string[] {
 
     const tag: XmlTag | null = nextTag(xml, pos)
 
-    if (tag === null) break
+    if (tag == null) break
 
     if (inText) {
 
@@ -213,7 +214,7 @@ function parseSharedStrings(xml: string | null): string[] {
 
     }
 
-    if (tag.name === 'si') {
+    if (tag.name == 'si') {
 
       if (tag.end) {
 
@@ -237,7 +238,7 @@ function parseSharedStrings(xml: string | null): string[] {
 
       }
 
-    } else if (tag.name === 'rPh') {
+    } else if (tag.name == 'rPh') {
 
       if (tag.end) {
 
@@ -249,13 +250,13 @@ function parseSharedStrings(xml: string | null): string[] {
 
       }
 
-    } else if (tag.name === 't' && inSi) {
+    } else if (tag.name == 't' && inSi) {
 
       if (tag.end) {
 
         inText = false
 
-      } else if (!tag.selfClose && phonetic === 0) {
+      } else if (!tag.selfClose && phonetic == 0) {
 
         inText = true
 
@@ -307,7 +308,7 @@ export function columnIndexFromRef(ref: string): number {
 
   }
 
-  if (letters === 0) {
+  if (letters == 0) {
 
     return -1
 
@@ -325,7 +326,7 @@ function numberCellText(raw: string, style: CellStyle | null, date1904: boolean)
 
   const trimmed: string = raw.trim()
 
-  if (style === null || !style.isDate || trimmed.length === 0) {
+  if (style == null || !style.isDate || trimmed.length == 0) {
 
     return trimmed
 
@@ -357,7 +358,7 @@ function isoDateText(raw: string): string {
 
   const trimmed: string = raw.trim()
 
-  if (trimmed.length === 0) {
+  if (trimmed.length == 0) {
 
     return ''
 
@@ -452,7 +453,7 @@ function firstWorksheetPath(entries: ZipEntryInfo[], sheetParts: string[]): stri
 
     for (let j: number = 0; j < entries.length; j++) {
 
-      if (entries[j].name === wanted) {
+      if (entries[j].name == wanted) {
 
         return wanted
 
@@ -494,7 +495,7 @@ function firstWorksheetPath(entries: ZipEntryInfo[], sheetParts: string[]): stri
 
     }
 
-    if (best.length === 0 || num < bestIndex) {
+    if (best.length == 0 || num < bestIndex) {
 
       best = name
 
@@ -522,7 +523,7 @@ function orderedSheetParts(workbookXml: string | null, relsXml: string | null): 
 
   const parts: string[] = []
 
-  if (workbookXml === null || relsXml === null) {
+  if (workbookXml == null || relsXml == null) {
 
     return parts
 
@@ -542,9 +543,9 @@ function orderedSheetParts(workbookXml: string | null, relsXml: string | null): 
 
     const tag: XmlTag | null = nextTag(relsXml, pos)
 
-    if (tag === null) break
+    if (tag == null) break
 
-    if (!tag.end && tag.name === 'Relationship') {
+    if (!tag.end && tag.name == 'Relationship') {
 
       relIds.push(attrOf(tag, 'Id'))
 
@@ -566,9 +567,9 @@ function orderedSheetParts(workbookXml: string | null, relsXml: string | null): 
 
     const tag: XmlTag | null = nextTag(workbookXml, pos)
 
-    if (tag === null) break
+    if (tag == null) break
 
-    if (!tag.end && tag.name === 'sheet') {
+    if (!tag.end && tag.name == 'sheet') {
 
       const rid: string = attrOf(tag, 'id')
 
@@ -596,7 +597,7 @@ function orderedSheetParts(workbookXml: string | null, relsXml: string | null): 
 
 function isDate1904(xml: string | null): boolean {
 
-  if (xml === null) {
+  if (xml == null) {
 
     return false
 
@@ -608,17 +609,17 @@ function isDate1904(xml: string | null): boolean {
 
     const tag: XmlTag | null = nextTag(xml, pos)
 
-    if (tag === null) {
+    if (tag == null) {
 
       return false
 
     }
 
-    if (!tag.end && tag.name === 'workbookPr') {
+    if (!tag.end && tag.name == 'workbookPr') {
 
       const value: string = attrOf(tag, 'date1904')
 
-      return value === '1' || value === 'true'
+      return value == '1' || value == 'true'
 
     }
 
@@ -632,31 +633,70 @@ function isDate1904(xml: string | null): boolean {
 
 /** 解析 xlsx 的第一个工作表。表格为空时返回空表。 */
 
-export function parseXlsx(bytes: Uint8Array): CsvTable {
+/** 当前解析阶段：真机上只报一句下标越界，靠它定位卡在哪一步。 */
+let stage: string = ''
 
+export function xlsxStage(): string {
+  return stage
+}
+
+export function parseXlsx(bytes: Uint8Array): CsvTable {
+  // 包一层：真机上只抛一句 IndexOutOfBounds，看不出是哪一步，这里把阶段带出去。
+  try {
+    return parseXlsxInner(bytes)
+  } catch (error) {
+    throw new Error('xlsx 失败于「' + stage + '」：' + error.toString())
+  }
+}
+
+function parseXlsxInner(bytes: Uint8Array): CsvTable {
+
+  const tStart: number = new Date().getTime()
+
+  // 安卓上解析长文件时只看到一句 IndexOutOfBounds，定位不到阶段。
+  // 这里把当前进行到哪一步记在模块变量里，导入页捕获异常时一并显示。
+  stage = '列目录（' + bytes.length.toString() + ' 字节）'
   const entries = listEntries(bytes)
+
+  stage = 'sharedStrings（' + entries.length.toString() + ' 个条目）'
 
   const sharedXml: string | null = readEntryText(bytes, 'xl/sharedStrings.xml')
 
+  dlog('[xlsx] sharedStrings 解压 +' + (new Date().getTime() - tStart).toString() + 'ms 长度=' +
+    (sharedXml == null ? -1 : sharedXml.length).toString())
+
+  stage = 'styles'
+
   const stylesXml: string | null = readEntryText(bytes, 'xl/styles.xml')
+
+  stage = 'workbook'
 
   const workbookXml: string | null = readEntryText(bytes, 'xl/workbook.xml')
 
+  stage = 'workbook.rels'
+
   const workbookRels: string | null = readEntryText(bytes, 'xl/_rels/workbook.xml.rels')
+
+  stage = '按 rels 排工作表'
 
   const sheetParts: string[] = orderedSheetParts(workbookXml, workbookRels)
 
   const sheetPath: string = firstWorksheetPath(entries, sheetParts)
 
-  if (sheetPath.length === 0) {
+  if (sheetPath.length == 0) {
 
     throw new Error('xlsx 里找不到工作表')
 
   }
 
+  stage = '读工作表 ' + sheetPath
+
   const sheetXml: string | null = readEntryText(bytes, sheetPath)
 
-  if (sheetXml === null) {
+  dlog('[xlsx] 工作表解压 +' + (new Date().getTime() - tStart).toString() + 'ms 长度=' +
+    (sheetXml == null ? -1 : sheetXml.length).toString())
+
+  if (sheetXml == null) {
 
     throw new Error('xlsx 工作表读取失败：' + sheetPath)
 
@@ -664,11 +704,24 @@ export function parseXlsx(bytes: Uint8Array): CsvTable {
 
 
 
+  stage = '解析 sharedStrings'
+
+  dlog('[xlsx] 读完 4 个部件 +' + (new Date().getTime() - tStart).toString() + 'ms 表=' + sheetPath + ' 长度=' + sheetXml.length.toString())
+
   const shared: string[] = parseSharedStrings(sharedXml)
+
+  dlog('[xlsx] sharedStrings ' + shared.length.toString() + ' 条 +' + (new Date().getTime() - tStart).toString() + 'ms')
+
+  stage = '解析 styles'
 
   const styles: CellStyle[] = parseStyles(stylesXml)
 
+  stage = '解析工作表单元格'
+
   const date1904: boolean = isDate1904(workbookXml)
+
+  dlog('[xlsx] 开始解析单元格 长度=' + sheetXml.length.toString() + ' styles=' + styles.length.toString() +
+    ' shared=' + shared.length.toString() + ' +' + (new Date().getTime() - tStart).toString() + 'ms')
 
 
 
@@ -700,11 +753,38 @@ export function parseXlsx(bytes: Uint8Array): CsvTable {
 
 
 
+  // 真机上 200 行以上会一直转圈不返回，没有日志可看，加个循环上限把死循环
+  // 变成可读的错误：命中上限时把 pos / 文档长度 / 已解出行数一起报出来。
+  let ticks: number = 0
+
   while (true) {
+
+    ticks += 1
+
+    if (ticks % 500 == 0) {
+      dlog('[xlsx] ticks=' + ticks.toString() + ' pos=' + pos.toString() + '/' + sheetXml.length.toString() +
+        ' 行=' + grid.length.toString() + ' 耗时=' + (new Date().getTime() - tStart).toString() + 'ms')
+    }
+
+    if (ticks > 400000) {
+
+      throw new Error(
+        '工作表解析循环超限（' +
+          ticks.toString() +
+          ' 次）：pos=' +
+          pos.toString() +
+          ' 长度=' +
+          sheetXml.length.toString() +
+          ' 已解出 ' +
+          grid.length.toString() +
+          ' 行'
+      )
+
+    }
 
     const tag: XmlTag | null = nextTag(sheetXml, pos)
 
-    if (tag === null) break
+    if (tag == null) break
 
     if (captureValue) {
 
@@ -718,13 +798,13 @@ export function parseXlsx(bytes: Uint8Array): CsvTable {
 
 
 
-    if (tag.name === 'row') {
+    if (tag.name == 'row') {
 
       if (tag.end) {
 
         if (inRow) {
 
-          while (row.length > 0 && row[row.length - 1] === '') {
+          while (row.length > 0 && row[row.length - 1] == '') {
 
             row.pop()
 
@@ -750,7 +830,7 @@ export function parseXlsx(bytes: Uint8Array): CsvTable {
 
       }
 
-    } else if (tag.name === 'c') {
+    } else if (tag.name == 'c') {
 
       if (tag.end) {
 
@@ -758,29 +838,29 @@ export function parseXlsx(bytes: Uint8Array): CsvTable {
 
           let text: string = ''
 
-          if (cellType === 's') {
+          if (cellType == 's') {
 
             const index: number = parseInt(valueText.trim())
 
             text = isNaN(index) || index < 0 || index >= shared.length ? '' : shared[index]
 
-          } else if (cellType === 'inlineStr') {
+          } else if (cellType == 'inlineStr') {
 
             text = normalizeNewlines(inlineText)
 
-          } else if (cellType === 'b') {
+          } else if (cellType == 'b') {
 
-            text = valueText.trim() === '1' ? 'TRUE' : 'FALSE'
+            text = valueText.trim() == '1' ? 'TRUE' : 'FALSE'
 
-          } else if (cellType === 'e') {
+          } else if (cellType == 'e') {
 
             text = valueText.trim()
 
-          } else if (cellType === 'str') {
+          } else if (cellType == 'str') {
 
             text = normalizeNewlines(valueText)
 
-          } else if (cellType === 'd') {
+          } else if (cellType == 'd') {
 
             text = isoDateText(valueText)
 
@@ -796,7 +876,7 @@ export function parseXlsx(bytes: Uint8Array): CsvTable {
 
           }
 
-          while (row.length < cellCol) {
+          while (row.length <= cellCol) {
 
             row.push('')
 
@@ -844,7 +924,7 @@ export function parseXlsx(bytes: Uint8Array): CsvTable {
 
         if (inRow && col >= 0) {
 
-          while (row.length < col) {
+          while (row.length <= col) {
 
             row.push('')
 
@@ -856,15 +936,15 @@ export function parseXlsx(bytes: Uint8Array): CsvTable {
 
       }
 
-    } else if (tag.name === 'v') {
+    } else if (tag.name == 'v') {
 
       captureValue = !tag.end && !tag.selfClose
 
-    } else if (tag.name === 'is') {
+    } else if (tag.name == 'is') {
 
       // inlineStr 容器，内容在 <t> 里
 
-    } else if (tag.name === 't' && inCell && cellType === 'inlineStr') {
+    } else if (tag.name == 't' && inCell && cellType == 'inlineStr') {
 
       captureInline = !tag.end && !tag.selfClose
 
@@ -880,7 +960,7 @@ export function parseXlsx(bytes: Uint8Array): CsvTable {
 
 
 
-  if (grid.length === 0) {
+  if (grid.length == 0) {
 
     return { headers: [], rows: [] } as CsvTable
 

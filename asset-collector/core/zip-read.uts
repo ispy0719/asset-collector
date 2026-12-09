@@ -1,5 +1,6 @@
 import { inflateRaw } from './inflate.uts'
 import { utf8Decode } from './zip-store.uts'
+import { dlog } from '../platform/dlog.uts'
 
 /**
  * 只读 ZIP 解析：够解析 xlsx 用。
@@ -44,9 +45,9 @@ function findEocd(bytes: Uint8Array): number {
   const minPos: number = bytes.length - 22 - 65535
   let pos: number = bytes.length - 22
   while (pos >= 0 && pos >= minPos) {
-    if (u32(bytes, pos) === EOCD_SIGNATURE) {
+    if (u32(bytes, pos) == EOCD_SIGNATURE) {
       const commentLength: number = u16(bytes, pos + 20)
-      if (pos + 22 + commentLength === bytes.length) {
+      if (pos + 22 + commentLength == bytes.length) {
         return pos
       }
     }
@@ -63,14 +64,14 @@ export function listEntries(bytes: Uint8Array): ZipEntryInfo[] {
   }
   const count: number = u16(bytes, eocd + 10)
   const cdOffset: number = u32(bytes, eocd + 16)
-  if (count === 0xffff || cdOffset === 0xffffffff) {
+  if (count == 0xffff || cdOffset == 0xffffffff) {
     throw new Error('暂不支持 zip64 格式的压缩包')
   }
 
   const entries: ZipEntryInfo[] = []
   let pos: number = cdOffset
   for (let i: number = 0; i < count; i++) {
-    if (pos + 46 > bytes.length || u32(bytes, pos) !== CENTRAL_SIGNATURE) {
+    if (pos + 46 > bytes.length || u32(bytes, pos) != CENTRAL_SIGNATURE) {
       throw new Error('ZIP 中央目录损坏')
     }
     const method: number = u16(bytes, pos + 10)
@@ -100,16 +101,16 @@ export function readEntry(bytes: Uint8Array, name: string): Uint8Array | null {
   const entries: ZipEntryInfo[] = listEntries(bytes)
   let hit: ZipEntryInfo | null = null
   for (let i: number = 0; i < entries.length; i++) {
-    if (entries[i].name === name) {
+    if (entries[i].name == name) {
       hit = entries[i]
       break
     }
   }
-  if (hit === null) {
+  if (hit == null) {
     return null
   }
   // general purpose flag 的 bit0 表示条目已加密，这时解出来只会是乱码
-  if ((hit.flags & 0x01) !== 0) {
+  if ((hit.flags & 0x01) != 0) {
     throw new Error('压缩包里的文件已加密，无法读取：' + name)
   }
   if (hit.uncompressedSize > MAX_ENTRY_BYTES) {
@@ -122,7 +123,7 @@ export function readEntry(bytes: Uint8Array, name: string): Uint8Array | null {
   }
 
   const local: number = hit.localOffset
-  if (local + 30 > bytes.length || u32(bytes, local) !== LOCAL_SIGNATURE) {
+  if (local + 30 > bytes.length || u32(bytes, local) != LOCAL_SIGNATURE) {
     throw new Error('ZIP 条目头损坏：' + name)
   }
   const nameLength: number = u16(bytes, local + 26)
@@ -134,11 +135,16 @@ export function readEntry(bytes: Uint8Array, name: string): Uint8Array | null {
   }
   const raw: Uint8Array = bytes.subarray(start, end)
 
-  if (hit.method === 0) {
+  if (hit.method == 0) {
     return raw.slice()
   }
-  if (hit.method === 8) {
-    return inflateRaw(raw, hit.uncompressedSize)
+  if (hit.method == 8) {
+    const t0: number = new Date().getTime()
+    dlog('[zip] inflate 开始 ' + name + ' 压缩=' + hit.compressedSize.toString() + 'B 原始=' +
+      hit.uncompressedSize.toString() + 'B')
+    const out: Uint8Array = inflateRaw(raw, hit.uncompressedSize)
+    dlog('[zip] inflate ' + name + ' ' + out.length.toString() + 'B +' + (new Date().getTime() - t0).toString() + 'ms')
+    return out
   }
   throw new Error('ZIP 条目使用了不支持的压缩方式（' + hit.method.toString() + '）：' + name)
 }
@@ -146,8 +152,12 @@ export function readEntry(bytes: Uint8Array, name: string): Uint8Array | null {
 /** 读出条目并当 UTF-8 文本返回；条目不存在返回 null。 */
 export function readEntryText(bytes: Uint8Array, name: string): string | null {
   const data: Uint8Array | null = readEntry(bytes, name)
-  if (data === null) {
+  if (data == null) {
     return null
   }
-  return utf8Decode(data)
+  const t0: number = new Date().getTime()
+  const text: string = utf8Decode(data)
+  dlog('[zip] utf8 ' + name + ' ' + data.length.toString() + 'B→' + text.length.toString() +
+    ' +' + (new Date().getTime() - t0).toString() + 'ms')
+  return text
 }

@@ -19,7 +19,7 @@ function getCrcTable(): number[] {
   for (let n: number = 0; n < 256; n++) {
     let c: number = n
     for (let k: number = 0; k < 8; k++) {
-      if ((c & 1) === 1) {
+      if ((c & 1) == 1) {
         c = 0xedb88320 ^ (c >>> 1)
       } else {
         c = c >>> 1
@@ -81,43 +81,14 @@ export function utf8Encode(text: string): Uint8Array {
  * 手工 UTF-8 解码，与 utf8Encode 对称，同样不依赖平台实现。
  */
 export function utf8Decode(bytes: Uint8Array): string {
-  let out: string = ''
-  let i: number = 0
-  while (i < bytes.length) {
-    const b0: number = bytes[i]
-    if (b0 < 0x80) {
-      out += String.fromCharCode(b0)
-      i += 1
-      continue
-    }
-    if (b0 < 0xe0 && i + 1 < bytes.length) {
-      const b1: number = bytes[i + 1]
-      out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f))
-      i += 2
-      continue
-    }
-    if (b0 < 0xf0 && i + 2 < bytes.length) {
-      const b1: number = bytes[i + 1]
-      const b2: number = bytes[i + 2]
-      out += String.fromCharCode(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f))
-      i += 3
-      continue
-    }
-    if (i + 3 < bytes.length) {
-      const b1: number = bytes[i + 1]
-      const b2: number = bytes[i + 2]
-      const b3: number = bytes[i + 3]
-      const codePoint: number =
-        ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f)
-      const adjusted: number = codePoint - 0x10000
-      out += String.fromCharCode(0xd800 + (adjusted >> 10))
-      out += String.fromCharCode(0xdc00 + (adjusted & 0x3ff))
-      i += 4
-      continue
-    }
-    break
+  if (bytes.length == 0) {
+    return ''
   }
-  return out
+  // 逐字符 `out += ` 在 Kotlin 上每次都要新建字符串，整体是 O(n²)：
+  // 台账的 sharedStrings.xml / sheet1.xml 都是几百 KB 到几 MB，
+  // 实测 200 行就卡到 ANR（10 行时看不出问题）。TextDecoder 是原生实现，O(n)。
+  const decoder: TextDecoder = new TextDecoder()
+  return decoder.decode(bytes)
 }
 
 function pushU16(buf: number[], value: number): void {
@@ -140,7 +111,7 @@ export function createStoreZip(entries: ZipEntry[]): Uint8Array {
   const seen: string[] = []
   for (let i: number = 0; i < entries.length; i++) {
     const name: string = entries[i].name
-    if (name.length === 0) {
+    if (name.length == 0) {
       throw new Error('ZIP 条目名不能为空')
     }
     if (name.startsWith('/') || name.indexOf('..') >= 0) {

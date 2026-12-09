@@ -37,7 +37,7 @@ export async function captureAndSave(
   const camera = createCameraGateway(quality)
   const files = createFileGateway()
   const tempPaths: string[] = await camera.pick(source, count)
-  if (tempPaths.length === 0) {
+  if (tempPaths.length == 0) {
     throw new Error('没有选到照片')
   }
   await ensureDir(files, photoDirPath())

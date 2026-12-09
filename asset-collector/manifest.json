@@ -1,17 +1,27 @@
 {
-  "name": "财政资产采集",
+  "name": "资产盘点扫码",
   "appid": "__UNI__AEF491B",
   "description": "离线扫码、拍照、编辑资产字段，导出 ZIP 到微信",
-  "versionName": "0.1.0",
-  "versionCode": "100",
+  "versionName": "0.2.7",
+  "versionCode": "117",
   "transformPx": false,
   "app": {
     "distribute": {
       "android": {
+        "packagename": "cn.shanghai.xiangshan.assetcollect",
         "permissions": {
           "<uses-permission android:name=\"android.permission.CAMERA\"/>": {},
           "<uses-permission android:name=\"android.permission.READ_EXTERNAL_STORAGE\"/>": {},
           "<uses-permission android:name=\"android.permission.WRITE_EXTERNAL_STORAGE\"/>": {}
+        }
+      },
+      "icons": {
+        "android": {
+          "mdpi": "static/android-icons/icon-48.png",
+          "hdpi": "static/android-icons/icon-72.png",
+          "xhdpi": "static/android-icons/icon-96.png",
+          "xxhdpi": "static/android-icons/icon-144.png",
+          "xxxhdpi": "static/android-icons/icon-192.png"
         }
       },
       "ios": {
@@ -24,6 +34,13 @@
         "permissions": [
           "ohos.permission.CAMERA"
         ]
+      }
+    }
+  },
+  "app-android": {
+    "distribute": {
+      "modules": {
+        "uni-barcode-scanning": {}
       }
     }
   },

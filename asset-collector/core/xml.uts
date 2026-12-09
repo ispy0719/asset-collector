@@ -30,7 +30,7 @@ function isNameChar(code: number): boolean {
   if (code >= 97 && code <= 122) return true
   if (code >= 65 && code <= 90) return true
   if (code >= 48 && code <= 57) return true
-  return code === 95 || code === 58 || code === 45 || code === 46
+  return code == 95 || code == 58 || code == 45 || code == 46
 }
 
 /** 找 `token` 第一次出现的结束位置（返回结束符之后），找不到返回 -1。 */
@@ -56,22 +56,22 @@ export function nextTag(xml: string, from: number): XmlTag | null {
       return null
     }
 
-    if (xml.substring(lt, lt + 4) === '<!--') {
+    if (xml.substring(lt, lt + 4) == '<!--') {
       pos = skipPast(xml, lt + 4, '-->')
       if (pos < 0) return null
       continue
     }
-    if (xml.substring(lt, lt + 9) === '<![CDATA[') {
+    if (xml.substring(lt, lt + 9) == '<![CDATA[') {
       pos = skipPast(xml, lt + 9, ']]>')
       if (pos < 0) return null
       continue
     }
-    if (xml.substring(lt, lt + 2) === '<?') {
+    if (xml.substring(lt, lt + 2) == '<?') {
       pos = skipPast(xml, lt + 2, '?>')
       if (pos < 0) return null
       continue
     }
-    if (xml.substring(lt, lt + 2) === '<!') {
+    if (xml.substring(lt, lt + 2) == '<!') {
       // DOCTYPE 之类：内部子集可能含 '>'，这里只处理没有子集的情况
       pos = skipPast(xml, lt + 2, '>')
       if (pos < 0) return null
@@ -81,7 +81,7 @@ export function nextTag(xml: string, from: number): XmlTag | null {
     // 正常标签：解析名字与结束位置（跳过引号里的 '>'）
     let cursor: number = lt + 1
     let end: boolean = false
-    if (xml.charAt(cursor) === '/') {
+    if (xml.charAt(cursor) == '/') {
       end = true
       cursor += 1
     }
@@ -89,7 +89,7 @@ export function nextTag(xml: string, from: number): XmlTag | null {
     while (cursor < len && isNameChar(charCode(xml, cursor))) {
       cursor += 1
     }
-    if (cursor === nameStart) {
+    if (cursor == nameStart) {
       // 不是合法标签，跳到下一个 '<' 继续
       pos = lt + 1
       continue
@@ -104,13 +104,13 @@ export function nextTag(xml: string, from: number): XmlTag | null {
     let close: number = -1
     while (cursor < len) {
       const code: number = charCode(xml, cursor)
-      if (quote !== 0) {
-        if (code === quote) {
+      if (quote != 0) {
+        if (code == quote) {
           quote = 0
         }
-      } else if (code === 34 || code === 39) {
+      } else if (code == 34 || code == 39) {
         quote = code
-      } else if (code === 62) {
+      } else if (code == 62) {
         close = cursor
         break
       }
@@ -123,11 +123,11 @@ export function nextTag(xml: string, from: number): XmlTag | null {
     // 自闭合判定要跳过 `>` 前的空白：`<c r="A1" />` 也算自闭合，
     // 只看 close-1 是不是 '/' 会把这种写法当普通开标签，导致后面整行数据丢失。
     let selfMarker: number = close - 1
-    while (selfMarker > lt && (charCode(xml, selfMarker) === 32 || charCode(xml, selfMarker) === 9 ||
-      charCode(xml, selfMarker) === 10 || charCode(xml, selfMarker) === 13)) {
+    while (selfMarker > lt && (charCode(xml, selfMarker) == 32 || charCode(xml, selfMarker) == 9 ||
+      charCode(xml, selfMarker) == 10 || charCode(xml, selfMarker) == 13)) {
       selfMarker -= 1
     }
-    const selfClose: boolean = !end && selfMarker > lt && xml.charAt(selfMarker) === '/'
+    const selfClose: boolean = !end && selfMarker > lt && xml.charAt(selfMarker) == '/'
     return {
       name: rawName,
       start: lt,
@@ -151,43 +151,43 @@ export function attrOf(tag: XmlTag, name: string): string {
     pos += 1
   }
   while (pos < len) {
-    while (pos < len && (charCode(raw, pos) === 32 || charCode(raw, pos) === 9 ||
-      charCode(raw, pos) === 10 || charCode(raw, pos) === 13 || charCode(raw, pos) === 47)) {
+    while (pos < len && (charCode(raw, pos) == 32 || charCode(raw, pos) == 9 ||
+      charCode(raw, pos) == 10 || charCode(raw, pos) == 13 || charCode(raw, pos) == 47)) {
       pos += 1
     }
-    if (pos >= len || raw.charAt(pos) === '>') {
+    if (pos >= len || raw.charAt(pos) == '>') {
       return ''
     }
     const keyStart: number = pos
-    while (pos < len && charCode(raw, pos) !== 61 && charCode(raw, pos) !== 32 &&
-      charCode(raw, pos) !== 62) {
+    while (pos < len && charCode(raw, pos) != 61 && charCode(raw, pos) != 32 &&
+      charCode(raw, pos) != 62) {
       pos += 1
     }
     const key: string = raw.substring(keyStart, pos)
-    while (pos < len && charCode(raw, pos) !== 61) {
+    while (pos < len && charCode(raw, pos) != 61) {
       pos += 1
     }
     if (pos >= len) {
       return ''
     }
     pos += 1 // 跳过 '='
-    while (pos < len && (charCode(raw, pos) === 32 || charCode(raw, pos) === 9 ||
-      charCode(raw, pos) === 10 || charCode(raw, pos) === 13)) {
+    while (pos < len && (charCode(raw, pos) == 32 || charCode(raw, pos) == 9 ||
+      charCode(raw, pos) == 10 || charCode(raw, pos) == 13)) {
       pos += 1
     }
     const quote: string = raw.charAt(pos)
-    if (quote !== '"' && quote !== "'") {
+    if (quote != '"' && quote != "'") {
       return ''
     }
     pos += 1
     const valueStart: number = pos
-    while (pos < len && raw.charAt(pos) !== quote) {
+    while (pos < len && raw.charAt(pos) != quote) {
       pos += 1
     }
     const value: string = raw.substring(valueStart, pos)
     pos += 1
     const plain: string = key.indexOf(':') >= 0 ? key.substring(key.lastIndexOf(':') + 1) : key
-    if (plain === name) {
+    if (plain == name) {
       return decodeXmlEntities(value)
     }
   }
@@ -215,15 +215,15 @@ export function decodeXmlEntities(text: string): string {
       continue
     }
     const body: string = text.substring(amp + 1, semi)
-    if (body === 'amp') {
+    if (body == 'amp') {
       out += '&'
-    } else if (body === 'lt') {
+    } else if (body == 'lt') {
       out += '<'
-    } else if (body === 'gt') {
+    } else if (body == 'gt') {
       out += '>'
-    } else if (body === 'quot') {
+    } else if (body == 'quot') {
       out += '"'
-    } else if (body === 'apos') {
+    } else if (body == 'apos') {
       out += "'"
     } else if (body.startsWith('#x') || body.startsWith('#X')) {
       const code: number = parseInt(body.substring(2), 16)
@@ -249,13 +249,13 @@ export function tagInner(xml: string, tagName: string, startPos: number = 0): st
 
   while (true) {
     const tag: XmlTag | null = nextTag(xml, pos)
-    if (tag === null) {
+    if (tag == null) {
       return null
     }
-    if (tag.name === tagName) {
+    if (tag.name == tagName) {
       if (tag.end) {
         if (contentStart >= 0) {
-          if (depth === 0) {
+          if (depth == 0) {
             return xml.substring(contentStart, tag.start)
           }
           depth -= 1
@@ -282,10 +282,10 @@ export function findTagInner(xml: string, tagName: string): string | null {
   let pos: number = 0
   while (true) {
     const tag: XmlTag | null = nextTag(xml, pos)
-    if (tag === null) {
+    if (tag == null) {
       return null
     }
-    if (!tag.end && tag.name === tagName) {
+    if (!tag.end && tag.name == tagName) {
       if (tag.selfClose) {
         return ''
       }

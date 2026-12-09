@@ -1,7 +1,7 @@
 <template>
-  <!-- 鸿蒙上页面本身不滚：字段多时会裁掉下半屏，拍照/返回 都点不到。
-       所以内容必须套在 scroll-view 里，别退回裸 view。 -->
-  <scroll-view class="scroll" direction="vertical">
+  <!-- 鸿蒙 App 是 VDOM 模式、页面本身不滚；最外层必须 scroll-view + 内联
+       style="flex:1" 撑满（官方可滚动页面骨架），class 形式的 flex 在此不生效。 -->
+  <scroll-view style="flex:1">
   <view class="page">
     <view class="card">
       <text class="code">{{ code.length > 0 ? code : '（空编号）' }}</text>
@@ -31,7 +31,7 @@
         <text class="section">照片</text>
         <text class="count">{{ photoTiles.length }} 张</text>
       </view>
-      <text v-if="photoTiles.length === 0" class="meta">还没有拍照。拍成功至少一张后，这一行才算「已采集」。</text>
+      <text v-if="photoTiles.length == 0" class="meta">还没有拍照。拍成功至少一张后，这一行才算「已采集」。</text>
       <view v-else class="thumbs">
         <view v-for="(tile, index) in photoTiles" :key="tile.fileName" class="thumb-box">
           <image
@@ -83,10 +83,10 @@ import {
 import type { AppState, CollectionRecord, PhotoRef } from '../../core/store.uts'
 import { getState, setState } from '../../core/session.uts'
 import { isPickCancelled } from '../../core/platform.uts'
-import { saveState } from '../../platform/persist.uts'
+import { loadState, saveState } from '../../platform/persist.uts'
 import { captureAndSave, photoDirPath, photoExists, removePhotoFile } from '../../platform/photo-store.uts'
+import { dlog } from '../../platform/dlog.uts'
 import AssetField from '../../components/AssetField.uvue'
-import type { FieldEdit } from '../../platform/uni-callbacks.uts'
 
 function pad2(value: number): string {
   return value < 10 ? '0' + value.toString() : value.toString()
@@ -143,7 +143,7 @@ export default {
    * 每次都清会把用户刚敲的内容抹掉。
    */
   onShow() {
-    if (draftOwner === this.importRow) {
+    if (draftOwner == this.importRow) {
       return
     }
     draftValues = emptyRecord()
@@ -167,9 +167,16 @@ export default {
   },
   methods: {
     async refresh(): Promise<void> {
+      // uni-app x 里每个页面各有一份 core/session 模块实例，内存状态不共享：
+      // 进页面必须先自己从沙箱灌一次，否则 getState() 拿到的是空状态（表现为「没这条资产」）。
+      try {
+        await loadState()
+      } catch (error) {
+        console.log('读取本地状态失败：' + error.toString())
+      }
       const state: AppState = getState()
       const asset = findAsset(state, this.importRow)
-      if (asset === null) {
+      if (asset == null) {
         this.code = ''
         this.fields = []
         this.photoTiles = []
@@ -183,13 +190,13 @@ export default {
 
       const record: CollectionRecord | null = findRecord(state, this.importRow)
       const names: string[] = []
-      if (record !== null) {
+      if (record != null) {
         for (let i: number = 0; i < record.photos.length; i++) {
           names.push(record.photos[i].fileName)
         }
       }
       this.photoNames = names
-      this.collectedAt = record !== null && record.collectedAt !== null ? record.collectedAt : ''
+      this.collectedAt = record != null && record.collectedAt != null ? record.collectedAt : ''
 
       // 记录里写了文件名、磁盘上却没有（清过 App 数据）时，缩略图会是一块空白，
       // 先并行探一遍，缺的格子显示「文件缺失」，让用户知道该删了重拍。
@@ -213,17 +220,17 @@ export default {
       }
       this.photoTiles = buildPhotoTiles(record, photoDirPath(), missing)
     },
-    async onCommit(payload: FieldEdit) {
+    async onCommit(field: string, value: string) {
       const state: AppState = getState()
       const asset = findAsset(state, this.importRow)
-      if (asset === null) {
+      if (asset == null) {
         return
       }
-      const current: string | null = asset.fields[payload.field]
+      const current: string | null = asset.fields[field]
       const edit: PendingEdit = {
-        field: payload.field,
+        field: field,
         before: current == null ? '' : current,
-        after: payload.value
+        after: value
       }
       const result = commitEdits(
         asset.fields,
@@ -233,7 +240,7 @@ export default {
         new Date().toISOString(),
         state.columns
       )
-      if (result.changes.length === 0) {
+      if (result.changes.length == 0) {
         return
       }
       const next: AppState = replaceAssetFields(state, this.importRow, result.fields, result.changes)
@@ -242,8 +249,9 @@ export default {
       this.refresh()
     },
     /** 边打字边记草稿，真正落盘交给「保存」或失焦。 */
-    onEdit(payload: FieldEdit) {
-      draftValues[payload.field] = payload.value
+    onEdit(field: string, value: string) {
+      dlog('[asset] edit ' + field + '=[' + value + ']')
+      draftValues[field] = value
     },
     /**
      * 把草稿里所有跟当前值不同的字段一次性写成变更。
@@ -252,7 +260,7 @@ export default {
     commitDrafts(): boolean {
       const state: AppState = getState()
       const asset = findAsset(state, this.importRow)
-      if (asset === null) {
+      if (asset == null) {
         return false
       }
       const edits: PendingEdit[] = []
@@ -264,11 +272,12 @@ export default {
         }
         const before: string | null = asset.fields[field]
         const current: string = before == null ? '' : before
-        if (draft !== current) {
+        if (draft != current) {
           edits.push({ field, before: current, after: draft } as PendingEdit)
         }
       }
-      if (edits.length === 0) {
+      dlog('[asset] commitDrafts 待写 ' + edits.length.toString() + ' 条')
+      if (edits.length == 0) {
         return false
       }
       const result = commitEdits(
@@ -279,7 +288,7 @@ export default {
         new Date().toISOString(),
         state.columns
       )
-      if (result.changes.length === 0) {
+      if (result.changes.length == 0) {
         return false
       }
       const next: AppState = replaceAssetFields(state, this.importRow, result.fields, result.changes)
@@ -341,7 +350,7 @@ export default {
       }
       const state: AppState = getState()
       const asset = findAsset(state, this.importRow)
-      if (asset === null) {
+      if (asset == null) {
         uni.showToast({ title: '找不到这一行资产', icon: 'none' })
         return
       }
@@ -411,12 +420,12 @@ export default {
         if (tile.missing) {
           continue
         }
-        if (i === index) {
+        if (i == index) {
           current = urls.length
         }
         urls.push(tile.path)
       }
-      if (urls.length === 0) {
+      if (urls.length == 0) {
         uni.showToast({ title: '照片文件已不在本机，可以删掉重拍', icon: 'none' })
         return
       }
@@ -427,7 +436,7 @@ export default {
         // 自定义的 UniFail 在 Kotlin 侧是另一个类，会类型不匹配。
         fail: (fail) => {
           uni.showToast({
-            title: '预览失败：' + (fail.errMsg == null || fail.errMsg.length === 0 ? '未知原因' : fail.errMsg),
+            title: '预览失败：' + (fail.errMsg == null || fail.errMsg.length == 0 ? '未知原因' : fail.errMsg),
             icon: 'none'
           })
         }
@@ -488,11 +497,7 @@ export default {
 </script>
 
 <style>
-.scroll {
-  flex: 1;
-}
-/* 注意：这里不能写 flex: 1。套在 scroll-view 里时 flex:1 会把内容压成恰好一屏高，
-   多出来的字段就在内部溢出被裁掉，外层反而「没有可滚内容」。 */
+/* .page 不写 flex: 1：套在 scroll-view 里会被压成一屏高，多出来内容溢出被裁掉。 */
 .page {
   padding: 16px;
   background-color: #f4f5f7;

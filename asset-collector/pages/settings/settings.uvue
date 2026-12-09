@@ -1,9 +1,11 @@
 <template>
+  <!-- 鸿蒙 App 是 VDOM 模式、页面本身不滚；最外层必须 scroll-view + 内联 flex:1。 -->
+  <scroll-view style="flex:1">
   <view class="page">
     <view class="card">
       <text class="section">人员代号</text>
       <text class="hint">每台手机一个唯一代号，例如 A、B、team_2。导出包和照片目录都会带上它，合并时用来区分采集人。</text>
-      <input class="input" v-model="collectorId" placeholder="例如 A-01" />
+      <input class="input" :value="collectorId" @input="onCollectorInput" @blur="onCollectorBlur" placeholder="例如 A-01" />
       <text v-if="errorText.length > 0" class="error">{{ errorText }}</text>
       <button class="primary" @click="saveCollectorId">保存人员代号</button>
     </view>
@@ -11,10 +13,10 @@
     <view class="card">
       <text class="section">拍照质量</text>
       <view class="row">
-        <view :class="quality === 'normal' ? 'chip active' : 'chip'" @click="setQuality('normal')">
+        <view :class="quality == 'normal' ? 'chip active' : 'chip'" @click="setQuality('normal')">
           <text class="chip-text">普通</text>
         </view>
-        <view :class="quality === 'high' ? 'chip active' : 'chip'" @click="setQuality('high')">
+        <view :class="quality == 'high' ? 'chip active' : 'chip'" @click="setQuality('high')">
           <text class="chip-text">高清</text>
         </view>
       </view>
@@ -35,6 +37,7 @@
       <text class="meta">数据全部保存在本机 App 沙箱，不联网、不上传。</text>
     </view>
   </view>
+  </scroll-view>
 </template>
 
 <script lang="uts">
@@ -42,8 +45,9 @@ import { APP_VERSION } from '../../core/version.uts'
 import { getState, setState } from '../../core/session.uts'
 import { collectorIdError, setCollectorId } from '../../core/store.uts'
 import type { AppState, PhotoQuality } from '../../core/store.uts'
+import { toHalfWidthAscii } from '../../core/text.uts'
 import { loadState, saveState } from '../../platform/persist.uts'
-import type { SwitchEvent } from '../../platform/uni-callbacks.uts'
+import { dlog } from '../../platform/dlog.uts'
 
 export default {
   data() {
@@ -59,6 +63,29 @@ export default {
     this.reload()
   },
   methods: {
+    /**
+     * 输入框不用 v-model：5.38 的 VDOM 模式下 v-model 在部分输入法提交后不回写 data，
+     * 表现为输入框里看着是 A1、点保存却报「只能使用字母…」。改成事件显式赋值更稳。
+     * 顺带把全角字符转半角，免得中文输入法把 `-` 打成 `－` 直接卡住保存。
+     *
+     * 事件类型必须用框架自带的 UniInputEvent：自定义 `{ detail: { value } }` 结构对不上
+     * Kotlin 侧的 UniInputEvent，编译能过但运行时监听根本不会挂上，表现为「输入框有字、
+     * data 里永远是空字符串、点保存报不能为空」。
+     */
+    onCollectorInput(event: UniInputEvent) {
+      this.collectorId = toHalfWidthAscii(event.detail.value)
+      dlog('[input] value=[' + event.detail.value + '] -> [' + this.collectorId + ']')
+      if (this.errorText.length > 0) {
+        this.errorText = ''
+      }
+    },
+    /** blur 是 UniInputBlurEvent，和 input 不是同一个类，不能共用一个处理函数。 */
+    onCollectorBlur(event: UniInputBlurEvent) {
+      const next: string = toHalfWidthAscii(event.detail.value)
+      if (next != this.collectorId) {
+        this.collectorId = next
+      }
+    },
     async reload() {
       try {
         await loadState()
@@ -66,13 +93,15 @@ export default {
         console.log('读取本地状态失败：' + error.toString())
       }
       const state: AppState = getState()
+      dlog('[settings] reload collectorId=[' + state.settings.collectorId + ']')
       this.collectorId = state.settings.collectorId
       this.quality = state.settings.photoQuality
       this.continuousScan = state.settings.continuousScan
     },
     async saveCollectorId() {
       const error: string | null = collectorIdError(this.collectorId)
-      if (error !== null) {
+      dlog('[save] id=[' + this.collectorId + '] err=' + (error == null ? 'none' : error))
+      if (error != null) {
         this.errorText = error
         return
       }
@@ -81,9 +110,11 @@ export default {
         const next: AppState = setCollectorId(getState(), this.collectorId)
         setState(next)
         await saveState(next)
+        dlog('[save] 已写入 collectorId=' + next.settings.collectorId)
         uni.showToast({ title: '已保存', icon: 'success' })
       } catch (caught) {
         this.errorText = caught.toString()
+        dlog('[save] 失败 ' + caught.toString())
       }
     },
     async setQuality(value: PhotoQuality) {
@@ -105,7 +136,7 @@ export default {
       setState(next)
       await saveState(next)
     },
-    async onToggleContinuous(event: SwitchEvent) {
+    async onToggleContinuous(event: UniSwitchChangeEvent) {
       const value: boolean = event.detail.value
       const state: AppState = getState()
       const next: AppState = {
@@ -131,7 +162,6 @@ export default {
 
 <style>
 .page {
-  flex: 1;
   padding: 16px;
   background-color: #f4f5f7;
 }

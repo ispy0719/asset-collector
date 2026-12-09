@@ -41,7 +41,7 @@ function normalizeStamp(now: string): string {
   for (let i: number = 0; i < now.length; i++) {
     const c: number = charCode(now, i)
     const keep: boolean =
-      (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95
+      (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
     if (keep) {
       out += now.charAt(i)
     }
@@ -56,7 +56,7 @@ function summarize(assets: ImportedAsset[], columns: string[]): ImportSummary {
 
   for (let i: number = 0; i < assets.length; i++) {
     const asset: ImportedAsset = assets[i]
-    if (asset.code.length === 0) {
+    if (asset.code.length == 0) {
       emptyCodes += 1
       continue
     }
@@ -82,7 +82,7 @@ function summarize(assets: ImportedAsset[], columns: string[]): ImportSummary {
   const anomalies: ImportAnomaly[] = []
   for (let i: number = 0; i < assets.length; i++) {
     const asset: ImportedAsset = assets[i]
-    if (asset.code.length === 0) {
+    if (asset.code.length == 0) {
       anomalies.push({
         importRow: asset.importRow,
         kind: 'empty_code',
@@ -213,7 +213,7 @@ export function buildExportPackages(
 ): ExportPackage[] {
   const collectorId: string = state.settings.collectorId
   const idError: string | null = collectorIdError(collectorId)
-  if (idError !== null) {
+  if (idError != null) {
     throw new Error(idError)
   }
 
@@ -250,7 +250,7 @@ export function buildExportPackages(
   const outside: OutsideAsset[] = groupOutside(outsidePhotos, collectorId)
   const total: number = collectedRows.length + outside.length
 
-  if (total <= limit || collectedRows.length === 0) {
+  if (total <= limit || collectedRows.length == 0) {
     return [
       assemble(
         state,
@@ -271,7 +271,7 @@ export function buildExportPackages(
     const start: number = b * limit
     const end: number = Math.min(start + limit, collectedRows.length)
     const rows: number[] = collectedRows.slice(start, end)
-    const isLast: boolean = b === batchCount - 1
+    const isLast: boolean = b == batchCount - 1
     const suffix: string = '_p' + (b + 1 < 10 ? '0' + (b + 1).toString() : (b + 1).toString())
 
     const assets: ImportedAsset[] = []

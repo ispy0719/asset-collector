@@ -1,0 +1,143 @@
+/**
+ * 安卓系统文件选择器（SAF）。
+ *
+ * 为什么不用 uni.chooseFile：安卓端它返回的是 percent 编码后的 raw:// URI
+ * （形如 raw%3A%2F%2Fstorage%2Femulated%2F0%2FDownload%2Ftz.xlsx），
+ * 既不是标准 content:// URI（丢了 authority），也不是文件路径，
+ * getFileSystemManager().readFile 读不出来；而 targetSdk 36 下
+ * /storage/emulated/0/Download 这类共享目录的直连读取被 scoped storage 拦掉。
+ * 所以这里自己发 ACTION_OPEN_DOCUMENT，拿真正的 content:// URI，
+ * 用 ContentResolver 打开输入流，直接复制进应用沙箱，
+ * 之后统一用 fs.readFile 读沙箱里的副本——这条路不受存储权限限制。
+ *
+ * 平台相关代码全部包在条件编译里，鸿蒙/iOS 编译时不会引入这些类。
+ */
+import { createFileGateway } from './uni-adapters.uts'
+import { baseName, decodePercentPath } from '../core/uri-path.uts'
+
+// #ifdef APP-ANDROID
+import Intent from 'android.content.Intent'
+import FileOutputStream from 'java.io.FileOutputStream'
+import InputStream from 'java.io.InputStream'
+// #endif
+
+const PICK_REQUEST_CODE = 10011
+
+let pendingCallback: ((path: string, name: string, error: string) => void) | null = null
+let handlerRegistered = false
+
+/** 从 content:// URI 里猜文件名：document/primary:Download/tz.xlsx → tz.xlsx */
+function guessName(uriText: string): string {
+  // 下载管理器的 URI 段是整串 percent 编码（raw%3A%2F%2Fstorage%2F...），
+  // 先解码再取最后一段，否则界面上会显示一长串 %2F。
+  const text: string = decodePercentPath(uriText)
+  const fromUri: string = baseName(text)
+  if (fromUri.length > 0 && fromUri.indexOf('/') < 0 && fromUri.indexOf(':') < 0) {
+    return fromUri
+  }
+  let seg: string = text
+  const slash: number = seg.lastIndexOf('/')
+  if (slash >= 0) {
+    seg = seg.substring(slash + 1)
+  }
+  const colon: number = seg.lastIndexOf(':')
+  if (colon >= 0) {
+    seg = seg.substring(colon + 1)
+  }
+  return seg
+}
+
+/**
+ * 拉起系统文件选择器。回调三参数：
+ *   path  —— 沙箱副本的绝对路径（成功时有值）
+ *   name  —— 原始文件名，仅用于展示
+ *   error —— '' 表示成功；'CANCEL' 表示用户取消；其它为失败原因
+ */
+export function pickWithSaf(callback: (path: string, name: string, error: string) => void): void {
+  // #ifdef APP-ANDROID
+  const activity = UTSAndroid.getUniActivity()
+  if (activity == null) {
+    callback('', '', '拿不到安卓界面上下文，请退出应用重进后再试')
+    return
+  }
+  pendingCallback = callback
+  if (!handlerRegistered) {
+    handlerRegistered = true
+    UTSAndroid.onAppActivityResult((requestCode: Int, resultCode: Int, data: Intent | null) => {
+      // requestCode 是 Kotlin Int，常量是 UTS number，两边都显式转 Int 再比，
+      // 否则装箱后 equals 永远为 false，回调会静默不响应。
+      if (requestCode.toInt() != PICK_REQUEST_CODE.toInt()) {
+        return
+      }
+      const cb = pendingCallback
+      pendingCallback = null
+      if (cb == null) {
+        return
+      }
+      if (resultCode != -1) {
+        cb('', '', 'CANCEL')
+        return
+      }
+      if (data == null) {
+        cb('', '', '选择器没有返回内容')
+        return
+      }
+      const uri = data.getData()
+      if (uri == null) {
+        cb('', '', '没有拿到文件地址')
+        return
+      }
+      const uriText: string = uri.toString()
+      const name: string = guessName(uriText)
+      const resolver = activity.getContentResolver()
+      let input: InputStream | null = null
+      try {
+        input = resolver.openInputStream(uri)
+      } catch (openError) {
+        cb('', '', '打不开这个文件：' + openError.toString())
+        return
+      }
+      const stream = input
+      if (stream == null) {
+        cb('', '', '这个文件打不开，可能已损坏或没有读取权限')
+        return
+      }
+      const dot: number = name.lastIndexOf('.')
+      const suffix: string = dot >= 0 ? name.substring(dot) : ''
+      // 必须落到真实文件系统路径：uni.env.USER_DATA_PATH 是 unifile://usr 这种
+      // uni 自己的虚拟路径，java.io.FileOutputStream 不认（实测报
+      // "unifile:/usr/picked_xxx.xlsx: open failed: ENOENT"）。
+      // getFilesDir() 给的是 /data/user/0/<包名>/files，是应用私有目录，
+      // 不受 scoped storage 限制，uni 的 fs.readFile 也能按绝对路径读。
+      const target: string = activity.getFilesDir().getAbsolutePath() + '/picked_' +
+        new Date().getTime().toString() + suffix
+      try {
+        const output = new FileOutputStream(target)
+        stream.copyTo(output)
+        output.flush()
+        output.close()
+        stream.close()
+      } catch (copyError) {
+        cb('', '', '把文件复制到应用目录失败：' + copyError.toString())
+        return
+      }
+      // 复制完再确认一次：0 字节说明源文件是空壳
+      const files = createFileGateway()
+      files.exists(target).then((ok: boolean) => {
+        if (ok) {
+          cb(target, name, '')
+        } else {
+          cb('', '', '复制后的文件不见了')
+        }
+      })
+    })
+  }
+  const intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+  intent.addCategory(Intent.CATEGORY_OPENABLE)
+  intent.setType('*/*')
+  activity.startActivityForResult(intent, PICK_REQUEST_CODE.toInt())
+  // #endif
+  // #ifndef APP-ANDROID
+  callback('', '', '当前平台不支持系统文件选择器')
+  // #endif
+}

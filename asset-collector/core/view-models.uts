@@ -4,6 +4,7 @@ import type { MatchResult } from './matcher.uts'
 import { EDITABLE_FIELDS } from './fields.uts'
 import { CANONICAL_COLUMNS } from './importer.uts'
 import { textOrEmpty } from './text.uts'
+import { localDateOf, localTimeOf } from './time.uts'
 
 export type HomeSummary = {
   collectorId: string
@@ -32,6 +33,8 @@ export type RecordRow = {
   photoCount: number
   changeCount: number
   collectedAt: string | null
+  /** 本地时间文本（2026-12-09 21:19），页面直接渲染，避免每行再算一次。 */
+  timeText: string
 }
 
 export type FieldRow = {
@@ -61,7 +64,7 @@ export function buildPhotoTiles(
   missing: string[]
 ): PhotoTile[] {
   const tiles: PhotoTile[] = []
-  if (record === null) {
+  if (record == null) {
     return tiles
   }
   const prefix: string = dir.endsWith('/') ? dir : dir + '/'
@@ -93,7 +96,7 @@ export function buildFieldRows(asset: ImportedAsset, columns?: string[]): FieldR
   const rows: FieldRow[] = []
   for (let i: number = 0; i < names.length; i++) {
     const name: string = names[i]
-    if (name.length === 0) {
+    if (name.length == 0) {
       continue
     }
     rows.push({
@@ -107,7 +110,7 @@ export function buildFieldRows(asset: ImportedAsset, columns?: string[]): FieldR
 }
 
 function activeAssets(state: AppState): ImportedAsset[] {
-  if (state.archivedAt !== null) {
+  if (state.archivedAt != null) {
     return []
   }
   return state.assets
@@ -118,38 +121,36 @@ export function buildHomeSummary(state: AppState, today: string): HomeSummary {
   const assets: ImportedAsset[] = activeAssets(state)
   let validCodes: number = 0
   let emptyCodes: number = 0
-  const seen: string[] = []
-  let duplicateGroups: number = 0
+  // 单次遍历用 Map 统计每个编号出现次数，避免 seen.indexOf + 嵌套循环的
+  // O(n²) 比较：真实台账 1616 行时旧写法约 400 万次字符串比较，在鸿蒙
+  // ArkTS 上让主线程阻塞 6 秒触发 AppFreeze 强杀（THREAD_BLOCK_6S）。
+  const counts: Map<string, number> = new Map<string, number>()
 
   for (let i: number = 0; i < assets.length; i++) {
     const code: string = assets[i].code
-    if (code.length === 0) {
+    if (code.length == 0) {
       emptyCodes += 1
       continue
     }
     validCodes += 1
-    if (seen.indexOf(code) < 0) {
-      seen.push(code)
-    }
+    // Kotlin 没有 undefined 符号，用 has() 判断键是否存在
+    const previous: number = counts.has(code) ? (counts.get(code) as number) : 0
+    counts.set(code, previous + 1)
   }
-  for (let i: number = 0; i < seen.length; i++) {
-    let count: number = 0
-    for (let j: number = 0; j < assets.length; j++) {
-      if (assets[j].code === seen[i]) {
-        count += 1
-      }
-    }
+  let duplicateGroups: number = 0
+  counts.forEach((count: number) => {
     if (count > 1) {
       duplicateGroups += 1
     }
-  }
+  })
 
   let photoCount: number = 0
   let todayCollected: number = 0
   for (let i: number = 0; i < state.records.length; i++) {
     const record: CollectionRecord = state.records[i]
     photoCount += record.photos.length
-    if (record.collectedAt !== null && record.collectedAt.startsWith(today)) {
+    // collectedAt 存的是 UTC，必须换算本地日期再比，否则 08:00 前采的算到昨天
+    if (localDateOf(record.collectedAt) == today) {
       todayCollected += 1
     }
   }
@@ -193,7 +194,7 @@ export function buildCandidateRows(result: MatchResult): CandidateRow[] {
 
 function countPhotos(state: AppState, importRow: number): number {
   for (let i: number = 0; i < state.records.length; i++) {
-    if (state.records[i].importRow === importRow) {
+    if (state.records[i].importRow == importRow) {
       return state.records[i].photos.length
     }
   }
@@ -203,7 +204,7 @@ function countPhotos(state: AppState, importRow: number): number {
 function countChanges(state: AppState, importRow: number): number {
   let count: number = 0
   for (let i: number = 0; i < state.changes.length; i++) {
-    if (state.changes[i].importRow === importRow) {
+    if (state.changes[i].importRow == importRow) {
       count += 1
     }
   }
@@ -212,7 +213,7 @@ function countChanges(state: AppState, importRow: number): number {
 
 function collectedAtOf(state: AppState, importRow: number): string | null {
   for (let i: number = 0; i < state.records.length; i++) {
-    if (state.records[i].importRow === importRow) {
+    if (state.records[i].importRow == importRow) {
       return state.records[i].collectedAt
     }
   }
@@ -221,31 +222,51 @@ function collectedAtOf(state: AppState, importRow: number): string | null {
 
 /** 记录页数据：已采集按时间倒序在前，未采集按导入行号在后。 */
 export function buildRecordRows(state: AppState): RecordRow[] {
+  // 先把 records/changes 按 importRow 聚合成 Map，再单次遍历 assets 生成行。
+  // 每行不再遍历 records/changes（旧版 1616 行 × N 的 O(n²)，鸿蒙上会卡死）。
+  const photoCounts: Map<number, number> = new Map<number, number>()
+  const changeCounts: Map<number, number> = new Map<number, number>()
+  const collectedAts: Map<number, string> = new Map<number, string>()
+  for (let i: number = 0; i < state.records.length; i++) {
+    const rec = state.records[i]
+    photoCounts.set(rec.importRow, rec.photos.length)
+    if (rec.collectedAt != null) {
+      collectedAts.set(rec.importRow, rec.collectedAt)
+    }
+  }
+  for (let i: number = 0; i < state.changes.length; i++) {
+    const ch = state.changes[i]
+    const prev: number = changeCounts.has(ch.importRow) ? (changeCounts.get(ch.importRow) as number) : 0
+    changeCounts.set(ch.importRow, prev + 1)
+  }
+
   const rows: RecordRow[] = []
   const assets: ImportedAsset[] = state.assets
   for (let i: number = 0; i < assets.length; i++) {
     const asset: ImportedAsset = assets[i]
+    const row: number = asset.importRow
     rows.push({
-      importRow: asset.importRow,
+      importRow: row,
       code: asset.code,
       assetCode: fieldOf(asset, '资产编号'),
-      photoCount: countPhotos(state, asset.importRow),
-      changeCount: countChanges(state, asset.importRow),
-      collectedAt: collectedAtOf(state, asset.importRow)
+      photoCount: photoCounts.has(row) ? (photoCounts.get(row) as number) : 0,
+      changeCount: changeCounts.has(row) ? (changeCounts.get(row) as number) : 0,
+      collectedAt: collectedAts.has(row) ? (collectedAts.get(row) as string) : null,
+      timeText: collectedAts.has(row) ? localTimeOf(collectedAts.get(row) as string) : ''
     })
   }
 
   rows.sort((a: RecordRow, b: RecordRow): number => {
-    if (a.collectedAt === null && b.collectedAt === null) {
+    if (a.collectedAt == null && b.collectedAt == null) {
       return a.importRow - b.importRow
     }
-    if (a.collectedAt === null) {
+    if (a.collectedAt == null) {
       return 1
     }
-    if (b.collectedAt === null) {
+    if (b.collectedAt == null) {
       return -1
     }
-    if (a.collectedAt === b.collectedAt) {
+    if (a.collectedAt == b.collectedAt) {
       return a.importRow - b.importRow
     }
     return a.collectedAt < b.collectedAt ? 1 : -1
@@ -262,7 +283,7 @@ export function lastChangeAt(state: AppState): string | null {
   let latest: string | null = null
   for (let i: number = 0; i < state.changes.length; i++) {
     const change: FieldChange = state.changes[i]
-    if (latest === null || change.changedAt > latest) {
+    if (latest == null || change.changedAt > latest) {
       latest = change.changedAt
     }
   }

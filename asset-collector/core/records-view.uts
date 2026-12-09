@@ -41,17 +41,17 @@ export function buildFilterTabs(): FilterTab[] {
 
 /** 记录页筛选：已采集看照片，未采集看零照片，变更看字段修改次数。 */
 export function filterRecords(rows: RecordRow[], filter: RecordFilter): RecordRow[] {
-  if (filter === 'all') {
+  if (filter == 'all') {
     return rows
   }
   const out: RecordRow[] = []
   for (let i: number = 0; i < rows.length; i++) {
     const row: RecordRow = rows[i]
-    if (filter === 'collected' && row.photoCount > 0) {
+    if (filter == 'collected' && row.photoCount > 0) {
       out.push(row)
-    } else if (filter === 'missing' && row.photoCount === 0) {
+    } else if (filter == 'missing' && row.photoCount == 0) {
       out.push(row)
-    } else if (filter === 'changed' && row.changeCount > 0) {
+    } else if (filter == 'changed' && row.changeCount > 0) {
       out.push(row)
     }
   }

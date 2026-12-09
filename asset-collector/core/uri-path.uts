@@ -1,0 +1,83 @@
+/**
+ * 安卓文件选择器返回值的规范化。
+ *
+ * 实测（Redmi 12R / Android 15 / uni-app x 5.38）：
+ *   uni.chooseFile 的 tempFiles[0].path 既不是路径也不是标准 URI，而是
+ *   「整串被 percent 编码过的 raw URI」：
+ *     raw%3A%2F%2Fstorage%2Femulated%2F0%2FDownload%2Ftz.xlsx
+ *   解码后是 raw://storage/emulated/0/Download/tz.xlsx。
+ *   这串地址既丢了 URI 的 authority，也不能当文件路径读，
+ *   所以统一先解码，再拆出可读的绝对路径。
+ *
+ * 注意：本文件里做算术的变量一律不写 `: number` 注解。
+ * UTS 把带注解的 number 编成 Kotlin 的 `Number`（装箱、可空），
+ * 对它做 `* 16` / `< 0` 会直接编译失败（已在 0.1.3 构建里踩过）。
+ * 用 parseInt 把十六进制换算做掉，就不会碰到手动算术。
+ */
+export function decodePercentPath(raw: string): string {
+  if (raw.indexOf('%') < 0) {
+    return raw
+  }
+  let out = ''
+  let i = 0
+  while (i < raw.length) {
+    const ch = raw.substring(i, i + 1)
+    if (ch == '%' && i + 2 < raw.length) {
+      const hex = raw.substring(i + 1, i + 3)
+      const code = parseInt(hex, 16)
+      if (!isNaN(code) && hex.length == 2) {
+        out += String.fromCharCode(code)
+        i += 3
+        continue
+      }
+    }
+    out += ch
+    i += 1
+  }
+  return out
+}
+
+/** 是不是 URI 形态（raw:// / content:// / file://），而不是文件路径。 */
+export function isUriLike(text: string): boolean {
+  const lower: string = text.toLowerCase()
+  return lower.startsWith('raw://') || lower.startsWith('content://') || lower.startsWith('file://')
+}
+
+/**
+ * 从 raw:// / content:// / file:// 里拆出绝对路径；拆不出来返回空串。
+ * raw://storage/emulated/0/Download/tz.xlsx → /storage/emulated/0/Download/tz.xlsx
+ * content://com.android.providers.media.documents/document/... 拆不出（authority 不是路径）→ ''
+ */
+export function plainPathFromUri(uri: string): string {
+  const lower: string = uri.toLowerCase()
+  let rest: string = ''
+  if (lower.startsWith('raw://')) {
+    rest = uri.substring(6)
+  } else if (lower.startsWith('file://')) {
+    rest = uri.substring(7)
+  } else if (lower.startsWith('content://')) {
+    rest = uri.substring(10)
+  } else {
+    return ''
+  }
+  if (rest.startsWith('/')) {
+    return rest
+  }
+  if (rest.startsWith('storage/') || rest.startsWith('sdcard/') || rest.startsWith('mnt/')) {
+    return '/' + rest
+  }
+  return ''
+}
+
+/** 取最后一段文件名。 */
+export function baseName(path: string): string {
+  const decoded: string = decodePercentPath(path)
+  const slash: number = decoded.lastIndexOf('/')
+  return slash >= 0 ? decoded.substring(slash + 1) : decoded
+}
+
+/** 是不是表格文件的后缀。 */
+export function hasSheetExtension(path: string): boolean {
+  const name: string = baseName(path).toLowerCase()
+  return name.endsWith('.csv') || name.endsWith('.xls') || name.endsWith('.xlsx') || name.endsWith('.txt')
+}

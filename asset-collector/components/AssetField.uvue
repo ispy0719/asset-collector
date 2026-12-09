@@ -4,15 +4,17 @@
     <textarea
       v-if="editable && multiline"
       class="input multiline"
-      v-model="draft"
+      :value="draft"
       :disabled="!editable"
       auto-height
+      @input="onInput"
       @blur="onBlur"
     />
     <input
       v-else-if="editable"
       class="input"
-      v-model="draft"
+      :value="draft"
+      @input="onInput"
       @blur="onBlur"
     />
     <text v-else class="value">{{ value.length > 0 ? value : '—' }}</text>
@@ -28,6 +30,8 @@
  * 只靠失焦提交是不够的：用户改完直接点「保存」时输入框还有焦点，
  * 鸿蒙上点按钮不一定先触发 blur，那就白点了。
  */
+import { dlog } from '../platform/dlog.uts'
+
 export default {
   props: {
     label: { type: String, default: '' },
@@ -47,17 +51,29 @@ export default {
       handler(next: string) {
         this.draft = next
       }
-    },
-    // 跟着输入同步给父页面。父页面不会回写 value，所以不会形成循环。
-    draft(next: string) {
-      this.$emit('edit', { field: this.label, value: next })
     }
   },
   methods: {
+    /**
+     * 不用 v-model：和设置页同一个坑——v-model 在 5.38 的部分输入法提交后不回写 data。
+     * 事件类型必须是框架的 UniInputEvent，自定义 detail 结构不会挂上监听。
+     *
+     * emit 只传字符串、不传对象：Kotlin 侧对象参数要按声明类型做 cast，自定义 type
+     * 结构对不上会在运行时抛 ClassCastException 并被框架吞掉，表现成「输入框有字、
+     * 父页面收到的编辑是空的」，比 v-model 那个坑更难查。
+     */
+    onInput(event: UniInputEvent) {
+      const next: string = event.detail.value
+      this.draft = next
+      dlog('[field] input ' + this.label + '=[' + next + ']')
+      this.$emit('edit', this.label, next)
+      dlog('[field] emitted edit ' + this.label)
+    },
     onBlur() {
       const next: string = this.draft
-      if (next !== this.value) {
-        this.$emit('commit', { field: this.label, value: next })
+      dlog('[field] blur ' + this.label + '=[' + next + ']')
+      if (next != this.value) {
+        this.$emit('commit', this.label, next)
       }
     }
   }

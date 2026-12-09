@@ -1,4 +1,8 @@
 <template>
+  <!-- 鸿蒙 App 是 VDOM 模式、页面本身不滚；最外层必须是 scroll-view 且用内联
+       style="flex:1" 撑满（官方可滚动页面骨架），class 形式的 flex 在此不生效。
+       .page 不能写 flex:1，否则内容被压成一屏高，反而没有可滚内容。 -->
+  <scroll-view style="flex:1">
   <view class="page">
     <view class="card">
       <text class="title">导入资产清单</text>
@@ -8,7 +12,7 @@
       <text v-if="errorText.length > 0" class="error">{{ errorText }}</text>
     </view>
 
-    <view v-if="summary !== null" class="card">
+    <view v-if="summary != null" class="card">
       <text class="section">核对结果</text>
       <text class="meta">{{ sourceText }}</text>
       <SummaryBar
@@ -32,6 +36,7 @@
       <text class="hint">导入后空编号行和重复编号行都会保留，扫码时按实际情况选择。</text>
     </view>
   </view>
+  </scroll-view>
 </template>
 
 <script setup lang="uts">
@@ -41,9 +46,12 @@ import type { ImportAnomaly, ImportSummary } from '../../core/importer.uts'
 import { createEmptyState } from '../../core/store.uts'
 import { clearOutsidePhotos, getState, setState } from '../../core/session.uts'
 import { createFileGateway, sandboxRoot } from '../../platform/uni-adapters.uts'
+import { pickWithSaf } from '../../platform/android-saf.uts'
 import { archiveState, nowStamp, saveState } from '../../platform/persist.uts'
 import { isSupportedFile, parseSheetFile } from '../../core/sheet-import.uts'
+import { xlsxStage } from '../../core/xlsx.uts'
 import type { SheetParseResult } from '../../core/sheet-import.uts'
+import { baseName, decodePercentPath, hasSheetExtension, isUriLike, plainPathFromUri } from '../../core/uri-path.uts'
 import SummaryBar from '../../components/SummaryBar.uvue'
 
 const fileName = ref('')
@@ -54,7 +62,7 @@ const sourceText = ref('')
 
 const preview = computed((): ImportAnomaly[] => {
   const current = summary.value
-  if (current === null) {
+  if (current == null) {
     return []
   }
   return current.anomalies.slice(0, 20)
@@ -62,60 +70,129 @@ const preview = computed((): ImportAnomaly[] => {
 
 /**
  * 扩展名过滤在 App 端只有鸿蒙生效，安卓/iOS 选到别的文件要自己拦。
- * 鸿蒙给的临时路径经常没有后缀（形如 1796739882846-0-ledger），
- * 这种情况不能拦，交给 isSupportedFile 按文件内容判断。
+ * 安卓返回的是 percent 编码的 raw:// URI，鸿蒙给的临时路径经常没有后缀
+ * （形如 1796739882846-0-ledger），这两种都必须放行，交给 isSupportedFile
+ * 按文件内容判断——只看后缀会误杀本来能读的文件。
  */
 function isSheetPath(path: string): boolean {
-  const lower: string = path.toLowerCase()
-  const dot: number = lower.lastIndexOf('.')
-  const slash: number = lower.lastIndexOf('/')
-  if (dot <= slash) {
+  const decoded: string = decodePercentPath(path)
+  if (isUriLike(decoded)) {
     return true
   }
-  const extension: string = lower.substring(dot + 1)
-  return extension === 'csv' || extension === 'xls' || extension === 'xlsx' || extension === 'txt' ||
-    extension.length === 0
+  if (hasSheetExtension(decoded)) {
+    return true
+  }
+  const name: string = baseName(decoded).toLowerCase()
+  const dot: number = name.lastIndexOf('.')
+  if (dot < 0) {
+    return true
+  }
+  const extension: string = name.substring(dot + 1)
+  // 明确不是表格的才拦，其余（含未知后缀）交给内容嗅探
+  if (extension == 'jpg' || extension == 'jpeg' || extension == 'png' || extension == 'gif' ||
+    extension == 'heic' || extension == 'mp4' || extension == 'mov' || extension == 'pdf' ||
+    extension == 'doc' || extension == 'docx' || extension == 'zip' || extension == 'rar') {
+    return false
+  }
+  return true
 }
 
 // readFile 必须定义在 pickFile 之前：<script setup> 编译成 Kotlin 的局部函数，
 // 后面的局部函数对前面不可见，回调里引用会报 Unresolved reference 'readFile'。
-async function readFile(path: string): Promise<void> {
+async function readFile(rawPath: string): Promise<void> {
   busy.value = true
   // 真机上报错只有一句 TypeError，看不出卡在哪一步，所以每步都留个标记
   let step: string = '打开文件'
   try {
     const files = createFileGateway()
     step = '读取文件'
-    // 选择文件返回的可能是别的应用的私有临时路径或 content:// URI，直接读会失败。
-    // 先原样读一次，失败就把文件复制进自己的沙箱再读——这条是「原始 xlsx 直接
-    // 上传」的主路径，失败必须自愈而不是只弹一句错误。
-    let bytes: Uint8Array
-    try {
-      bytes = await files.read(path)
-    } catch (readError) {
+    // 安卓 chooseFile 给的是 percent 编码过的 raw:// URI（见 core/uri-path.uts），
+    // 鸿蒙给的是无后缀临时路径，两边都读不出来时要能自愈。
+    // 逐个候选试：原串 → 解码后的 URI → 解码后拆出的绝对路径，
+    // 每个失败都记录原因，最后拼进错误提示，方便下轮直接定位。
+    const candidates: string[] = []
+    const decoded: string = decodePercentPath(rawPath)
+    candidates.push(rawPath)
+    if (decoded != rawPath) {
+      candidates.push(decoded)
+    }
+    const plain: string = plainPathFromUri(decoded)
+    if (plain.length > 0 && plain != decoded) {
+      candidates.push(plain)
+    }
+    let bytes: Uint8Array | null = null
+    let usedPath: string = ''
+    let failures: string = ''
+    let index: number = 0
+    console.log('[import] 候选路径 ' + candidates.join(' | '))
+    while (index < candidates.length) {
+      const candidate: string = candidates[index]
+      try {
+        const got: Uint8Array = await files.read(candidate)
+        console.log('[import] 候选' + index.toString() + ' 读到 ' + got.length.toString() + ' 字节')
+        if (got.length > 0) {
+          bytes = got
+          usedPath = candidate
+          break
+        }
+        failures += '[' + candidate + ' 读到 0 字节]'
+      } catch (readError) {
+        console.log('[import] 候选' + index.toString() + ' 失败 ' + readError.toString())
+        failures += '[' + candidate + ' ' + readError.toString() + ']'
+      }
+      index += 1
+    }
+    if (bytes == null) {
+      // 最后一招：复制进沙箱再读（部分 ROM 只允许复制不允许直接读）
       step = '复制文件到临时目录'
       const sandbox: string = sandboxRoot()
       const stamp: string = new Date().getTime().toString()
-      const dot: number = path.lastIndexOf('.')
-      const suffix: string = dot >= 0 ? path.substring(dot) : ''
-      const target: string = sandbox + '/import_' + stamp + suffix
-      await files.copy(path, target)
-      step = '读取文件（复制后）'
-      bytes = await files.read(target)
+      const name: string = baseName(decoded)
+      const dot: number = name.lastIndexOf('.')
+      const suffix: string = dot >= 0 ? name.substring(dot) : ''
+      let copyIndex: number = 0
+      while (copyIndex < candidates.length) {
+        const target: string = sandbox + '/import_' + stamp + '_' + copyIndex.toString() + suffix
+        try {
+          await files.copy(candidates[copyIndex], target)
+          step = '读取文件（复制后）'
+          const got: Uint8Array = await files.read(target)
+          if (got.length > 0) {
+            bytes = got
+            usedPath = target
+            break
+          }
+        } catch (copyError) {
+          failures += '[复制 ' + candidates[copyIndex] + ' 失败：' + copyError.toString() + ']'
+        }
+        copyIndex += 1
+      }
     }
-    step = '检查格式（' + bytes.length.toString() + ' 字节）'
-    if (!isSupportedFile(bytes, path)) {
+    if (bytes == null) {
+      summary.value = null
+      sourceText.value = ''
+      errorText.value = '读取不到这个文件，可能它不在手机存储里。已尝试：' + failures
+      return
+    }
+    const used: string = usedPath
+    const data: Uint8Array = bytes
+    step = '检查格式（' + data.length.toString() + ' 字节）'
+    if (!isSupportedFile(data, used)) {
       summary.value = null
       sourceText.value = ''
       errorText.value = '这个文件不是表格，请选择 .csv / .xls / .xlsx 文件'
       return
     }
     step = '解析表格'
-    const parsed: SheetParseResult = parseSheetFile(bytes, path)
+    console.log('[import] 开始解析 ' + used + ' 共 ' + data.length.toString() + ' 字节')
+    const parsed: SheetParseResult = parseSheetFile(data, used)
+    console.log('[import] 解析完成 表头行 ' + parsed.headerRow.toString() + ' 行数 ' + parsed.table.rows.length.toString())
     step = '校验清单'
     const built: ImportSummary = buildImport(parsed.table, parsed.headerRow)
     summary.value = built
-    fileName.value = path.substring(path.lastIndexOf('/') + 1)
+    if (fileName.value.length == 0) {
+      fileName.value = baseName(used)
+    }
     sourceText.value =
       parsed.format.toUpperCase() +
       '，共 ' +
@@ -127,13 +204,31 @@ async function readFile(path: string): Promise<void> {
   } catch (error) {
     summary.value = null
     sourceText.value = ''
-    errorText.value = step + ' 失败：' + error.toString()
+    errorText.value = step + ' 失败：' + error.toString() + '｜' + xlsxStage()
   } finally {
     busy.value = false
   }
 }
 
 function pickFile() {
+  errorText.value = ''
+  // #ifdef APP-ANDROID
+  // 安卓走自己的 SAF 选择器：uni.chooseFile 给的是 percent 编码的 raw:// URI，
+  // 读不出来（详见 platform/android-saf.uts）；这里拿到的是真 content:// URI，
+  // 复制进沙箱后返回可读路径。
+  pickWithSaf((pickedPath: string, pickedName: string, pickedError: string) => {
+    if (pickedError == 'CANCEL') {
+      return
+    }
+    if (pickedError.length > 0) {
+      errorText.value = pickedError
+      return
+    }
+    fileName.value = pickedName
+    readFile(pickedPath)
+  })
+  // #endif
+  // #ifndef APP-ANDROID
   uni.chooseFile({
     count: 1,
     type: 'all',
@@ -151,13 +246,12 @@ function pickFile() {
       } else if (res.tempFiles != null && res.tempFiles.length > 0) {
         path = res.tempFiles[0].path
       }
-      if (path.length === 0) {
+      if (path.length == 0) {
         errorText.value = '没有拿到文件路径，请用系统文件管理器确认文件已下载到手机'
         return
       }
       if (!isSheetPath(path)) {
-        errorText.value =
-          '请选择 .csv / .xls / .xlsx 文件（当前选的是：' + path.substring(path.lastIndexOf('/') + 1) + '）'
+        errorText.value = '请选择 .csv / .xls / .xlsx 文件（当前选的是：' + baseName(path) + '）'
         return
       }
       readFile(path)
@@ -166,6 +260,7 @@ function pickFile() {
       errorText.value = '没有选择文件'
     }
   })
+  // #endif
 }
 
 function confirmDialog(content: string): Promise<boolean> {
@@ -181,10 +276,11 @@ function confirmDialog(content: string): Promise<boolean> {
 
 async function confirmImport(): Promise<void> {
   const built = summary.value
-  if (built === null) {
+  if (built == null) {
     return
   }
   busy.value = true
+  const t0: number = new Date().getTime()
   try {
     const current = getState()
     if (current.assets.length > 0) {
@@ -192,7 +288,9 @@ async function confirmImport(): Promise<void> {
       if (!ok) {
         return
       }
+      console.log('[import] 归档开始 ' + built.assets.length.toString() + ' 行, +' + (new Date().getTime() - t0).toString() + 'ms')
       await archiveState(current, nowStamp())
+      console.log('[import] 归档完成 +' + (new Date().getTime() - t0).toString() + 'ms')
     }
     const fresh = createEmptyState()
     fresh.settings = current.settings
@@ -201,11 +299,17 @@ async function confirmImport(): Promise<void> {
     fresh.columns = built.columns
     setState(fresh)
     clearOutsidePhotos()
+    console.log('[import] setState完成 +' + (new Date().getTime() - t0).toString() + 'ms')
     await saveState(fresh)
-    uni.showToast({ title: '导入完成', icon: 'success' })
+    console.log('[import] saveState完成 ' + fresh.assets.length.toString() + ' 行, +' + (new Date().getTime() - t0).toString() + 'ms')
+    // 先返回首页再弹完成提示：鸿蒙 VDOM 下 showToast(success) 紧接 navigateBack
+    // 曾与首页 onShow 的首帧渲染叠加触发主线程阻塞；分离两步降低单帧负载。
     uni.navigateBack({})
+    console.log('[import] navigateBack已调用 +' + (new Date().getTime() - t0).toString() + 'ms')
+    uni.showToast({ title: '导入完成', icon: 'success' })
   } catch (error) {
     errorText.value = '导入失败：' + error.toString()
+    console.log('[import] 失败: ' + error.toString())
   } finally {
     busy.value = false
   }
@@ -214,7 +318,6 @@ async function confirmImport(): Promise<void> {
 
 <style>
 .page {
-  flex: 1;
   padding: 16px;
   background-color: #f4f5f7;
 }

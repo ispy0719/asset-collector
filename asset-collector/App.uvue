@@ -1,7 +1,7 @@
 <script lang="uts">
 export default {
   onLaunch() {
-    console.log('财政资产采集 App 启动')
+    console.log('资产盘点扫码 App 启动')
   },
   onShow() {},
   onHide() {}

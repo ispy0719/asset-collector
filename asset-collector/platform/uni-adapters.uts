@@ -1,5 +1,6 @@
 import { CANCEL_PREFIX } from '../core/platform.uts'
 import type { CameraGateway, FileGateway, PickSource, ShareGateway } from '../core/platform.uts'
+import { dlog } from './dlog.uts'
 
 /**
  * uni-app x 平台适配层：把 uni API 的 callback 风格包成 Promise。
@@ -37,7 +38,7 @@ function shareFail(message: string | null, code: number, reject: (error: Error) 
   // ArkTS 下缺键可能给 null，errCode 失配时再看 errMsg 里有没有 cancel / 取消，
   // 否则「用户取消分享」会被当成真实失败，弹「发送失败」。
   const text: string = message == null ? '' : message
-  const cancelled: boolean = code === SHARE_CANCELLED_CODE ||
+  const cancelled: boolean = code == SHARE_CANCELLED_CODE ||
     text.toLowerCase().indexOf('cancel') >= 0 || text.indexOf('取消') >= 0
   if (cancelled) {
     reject(new Error(CANCEL_PREFIX + '用户取消分享'))
@@ -195,14 +196,14 @@ export function createShareGateway(): ShareGateway {
 export function createCameraGateway(quality: 'normal' | 'high'): CameraGateway {
   const gateway: CameraGateway = {
     pick: (source: PickSource, count: number): Promise<string[]> => {
-      const wanted: number = source === 'camera' ? 1 : count
+      const wanted: number = source == 'camera' ? 1 : count
       return new Promise<string[]>((resolve, reject) => {
         uni.chooseImage({
           count: wanted,
           sourceType: [source],
-          sizeType: quality === 'high' ? ['original'] : ['compressed'],
+          sizeType: quality == 'high' ? ['original'] : ['compressed'],
           success: (res) => {
-            if (res.tempFilePaths.length === 0) {
+            if (res.tempFilePaths.length == 0) {
               reject(new Error('没有选到照片'))
               return
             }
@@ -217,7 +218,50 @@ export function createCameraGateway(quality: 'normal' | 'high'): CameraGateway {
   return gateway
 }
 
-/** 应用沙箱根目录，所有采集数据都只写在这里。 */
+/**
+ * 应用沙箱根目录，所有采集数据都只写在这里。
+ *
+ * 不能只用 `uni.env.USER_DATA_PATH`：真机（Redmi 12R / Android 15 / uni-app x 5.38
+ * 离线包）上它取到的是空串，state.json 就被写到 "/state.json"，写入失败又被上层的
+ * catch 吞掉——表现是「导入成功、重启后清单空白」，看起来像数据丢了。
+ * 取不到时直接问 Android 要 files 目录，这条路径在离线包里稳定可用。
+ */
+let sandboxLogged: boolean = false
+
 export function sandboxRoot(): string {
-  return uni.env.USER_DATA_PATH as string
+  let fromUni: string = ''
+  try {
+    const value = uni.env.USER_DATA_PATH
+    if (value != null) {
+      fromUni = value as string
+    }
+  } catch (error) {
+    dlog('[sandbox] 读 uni.env.USER_DATA_PATH 异常：' + error.toString())
+  }
+
+  if (fromUni.length > 0) {
+    if (!sandboxLogged) {
+      sandboxLogged = true
+      dlog('[sandbox] 用 uni.env.USER_DATA_PATH=' + fromUni)
+    }
+    return fromUni
+  }
+
+  // #ifdef APP-ANDROID
+  const context = UTSAndroid.getAppContext()
+  if (context != null) {
+    const dir = context.getFilesDir()
+    if (dir != null) {
+      const path: string = dir.getAbsolutePath()
+      if (!sandboxLogged) {
+        sandboxLogged = true
+        dlog('[sandbox] USER_DATA_PATH 为空，回退 filesDir=' + path)
+      }
+      return path
+    }
+  }
+  // #endif
+
+  dlog('[sandbox] 沙箱根目录为空，数据将无法保存')
+  return fromUni
 }

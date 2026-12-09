@@ -4,6 +4,8 @@
  * xlsx 与 xls 共用这套规则，避免两种格式对同一份数据给出不同的文本。
  */
 
+import { charCode, fromCodePoint } from './chars.uts'
+
 /**
  * xlsx 里单元格内的换行有两种写法：`&#10;`（Excel 自己写的）和直接写原始 CRLF
  * （openpyxl、WPS 等工具会这么写）。两种都要还原成 `\n`，
@@ -18,9 +20,9 @@ export function normalizeNewlines(text: string): string {
   const len: number = text.length
   while (i < len) {
     const ch: string = text.charAt(i)
-    if (ch === '\r') {
+    if (ch == '\r') {
       out += '\n'
-      if (i + 1 < len && text.charAt(i + 1) === '\n') {
+      if (i + 1 < len && text.charAt(i + 1) == '\n') {
         i += 2
       } else {
         i += 1
@@ -46,7 +48,7 @@ export function excelSerialToText(serial: number, date1904: boolean, withTime: b
   const days: number = Math.floor(serial)
   const fraction: number = serial - days
   // 只有时间没有日期的单元格（序列号小于 1）不该显示 1899-12-31
-  if (days === 0 && withTime) {
+  if (days == 0 && withTime) {
     const onlyMinutes: number = Math.round(fraction * 1440)
     return pad2(Math.floor(onlyMinutes / 60) % 24) + ':' + pad2(onlyMinutes % 60)
   }
@@ -75,23 +77,23 @@ export function isDateFormatCode(code: string): boolean {
   const len: number = code.length
   while (i < len) {
     const ch: string = code.charAt(i)
-    if (ch === '"') {
+    if (ch == '"') {
       i += 1
-      while (i < len && code.charAt(i) !== '"') {
+      while (i < len && code.charAt(i) != '"') {
         i += 1
       }
       i += 1
       continue
     }
-    if (ch === '[') {
+    if (ch == '[') {
       i += 1
-      while (i < len && code.charAt(i) !== ']') {
+      while (i < len && code.charAt(i) != ']') {
         i += 1
       }
       i += 1
       continue
     }
-    if (ch === '\\') {
+    if (ch == '\\') {
       i += 2
       continue
     }
@@ -144,7 +146,7 @@ export function numberToText(value: number): string {
   if (!isFinite(value)) {
     return ''
   }
-  if (value === Math.floor(value) && Math.abs(value) < 1e15) {
+  if (value == Math.floor(value) && Math.abs(value) < 1e15) {
     return Math.round(value).toString()
   }
   // xls 里的数字是二进制 double，直接 toString 会露出 0.30000000000000004 这种尾巴；
@@ -152,4 +154,32 @@ export function numberToText(value: number): string {
   // 用 parseFloat 而不是 Number()：Kotlin 后端把 Number() 当抽象类构造，编译不过。
   const precise: number = parseFloat(value.toPrecision(15))
   return precise.toString()
+}
+
+/**
+ * 输入框里的全角字符转半角。
+ *
+ * 安卓中文输入法（搜狗、百度）在联想状态下会把 `-` 打成全角 `－`、字母打成全角 `Ａ`，
+ * 人员代号这类只允许 ASCII 的字段会被校验直接拦下，用户看着自己明明输对了却存不进。
+ * 只转 U+FF01–U+FF5E 与全角空格，其余字符原样保留。
+ */
+export function toHalfWidthAscii(text: string): string {
+  if (text.length == 0) {
+    return ''
+  }
+  let out: string = ''
+  let i: number = 0
+  while (i < text.length) {
+    const code: number = charCode(text, i)
+    const ch: string = text.charAt(i)
+    if (code == 0x3000) {
+      out += ' '
+    } else if (code >= 0xff01 && code <= 0xff5e) {
+      out += fromCodePoint(code - 0xfee0)
+    } else {
+      out += ch
+    }
+    i += 1
+  }
+  return out
 }

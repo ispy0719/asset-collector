@@ -55,14 +55,14 @@ function u32(bytes: Uint8Array, offset: number): number {
 function readFloat64(bytes: Uint8Array, offset: number): number {
   const low: number = u32(bytes, offset)
   const high: number = u32(bytes, offset + 4)
-  const sign: number = (high >>> 31) === 1 ? -1 : 1
+  const sign: number = (high >>> 31) == 1 ? -1 : 1
   const exponent: number = (high >>> 20) & 0x7ff
   const mantissaHigh: number = high & 0xfffff
-  if (exponent === 0x7ff) {
-    return mantissaHigh === 0 && low === 0 ? sign * Infinity : NaN
+  if (exponent == 0x7ff) {
+    return mantissaHigh == 0 && low == 0 ? sign * Infinity : NaN
   }
   const mantissa: number = mantissaHigh * 4294967296 + low
-  if (exponent === 0) {
+  if (exponent == 0) {
     return sign * mantissa * Math.pow(2, -1074)
   }
   return sign * (1 + mantissa / 4503599627370496) * Math.pow(2, exponent - 1023)
@@ -70,17 +70,17 @@ function readFloat64(bytes: Uint8Array, offset: number): number {
 
 /** RK 编码的数字：低位两个标志位，其余是整数或 double 的高 30 位。 */
 export function decodeRk(rk: number): number {
-  const divided: boolean = (rk & 0x01) !== 0
-  const isInteger: boolean = (rk & 0x02) !== 0
+  const divided: boolean = (rk & 0x01) != 0
+  const isInteger: boolean = (rk & 0x02) != 0
   let value: number = 0
   if (isInteger) {
     value = (rk | 0) >> 2
   } else {
     const high: number = (rk & 0xfffffffc) >>> 0
-    const sign: number = (high >>> 31) === 1 ? -1 : 1
+    const sign: number = (high >>> 31) == 1 ? -1 : 1
     const exponent: number = (high >>> 20) & 0x7ff
     const mantissaHigh: number = high & 0xfffff
-    if (exponent === 0) {
+    if (exponent == 0) {
       // 次正规数：尾数整块都在高 32 位里，低 32 位为 0，所以是 mantissaHigh * 2^32
       value = sign * mantissaHigh * 4294967296 * Math.pow(2, -1074)
     } else {
@@ -124,7 +124,7 @@ function sectorOffset(sector: number, sectorSize: number): number {
 function fatChain(fat: number[], start: number): number[] {
   const list: number[] = []
   let current: number = start
-  while (current !== END_OF_CHAIN && current !== FREE_SECTOR && current < fat.length) {
+  while (current != END_OF_CHAIN && current != FREE_SECTOR && current < fat.length) {
     if (list.length > 1000000) {
       throw new Error('OLE2 扇区链异常（可能是文件损坏）')
     }
@@ -150,12 +150,12 @@ function readFatSectors(bytes: Uint8Array, sectorSize: number, fatSectors: numbe
 }
 
 function readOle(bytes: Uint8Array): OleFile {
-  if (bytes.length < 512 || u32(bytes, 0) !== 0xe011cfd0) {
+  if (bytes.length < 512 || u32(bytes, 0) != 0xe011cfd0) {
     throw new Error('不是有效的 xls 文件（缺少 OLE2 文件头）')
   }
   const sectorShift: number = u16(bytes, 0x1e)
   const miniShift: number = u16(bytes, 0x20)
-  if (sectorShift !== 9 && sectorShift !== 12) {
+  if (sectorShift != 9 && sectorShift != 12) {
     throw new Error('xls 扇区大小异常，文件可能已损坏')
   }
   const sectorSize: number = 1 << sectorShift
@@ -171,7 +171,7 @@ function readOle(bytes: Uint8Array): OleFile {
   const fatSectors: number[] = []
   for (let i: number = 0; i < 109; i++) {
     const sector: number = u32(bytes, 0x4c + i * 4)
-    if (sector !== FREE_SECTOR && sector !== END_OF_CHAIN) {
+    if (sector != FREE_SECTOR && sector != END_OF_CHAIN) {
       fatSectors.push(sector)
     }
   }
@@ -181,7 +181,7 @@ function readOle(bytes: Uint8Array): OleFile {
   // 链上界按文件实际扇区数封顶：difatCount 是文件自己声明的，自环链能跑几十亿次
   const maxDifatSteps: number = Math.floor(bytes.length / sectorSize) + 1
   let difatSteps: number = 0
-  while (remaining > 0 && difatSector !== FREE_SECTOR && difatSector !== END_OF_CHAIN) {
+  while (remaining > 0 && difatSector != FREE_SECTOR && difatSector != END_OF_CHAIN) {
     difatSteps += 1
     if (difatSteps > maxDifatSteps || fatSectors.length > maxDifatSteps * perDifat) {
       throw new Error('OLE2 的 FAT 索引链异常（文件可能已损坏）')
@@ -192,7 +192,7 @@ function readOle(bytes: Uint8Array): OleFile {
     }
     for (let i: number = 0; i < perDifat; i++) {
       const sector: number = u32(bytes, base + i * 4)
-      if (sector !== FREE_SECTOR && sector !== END_OF_CHAIN && sector !== FAT_SECTOR) {
+      if (sector != FREE_SECTOR && sector != END_OF_CHAIN && sector != FAT_SECTOR) {
         fatSectors.push(sector)
       }
     }
@@ -215,7 +215,7 @@ function readOle(bytes: Uint8Array): OleFile {
       const at: number = base + j * 128
       const nameLength: number = u16(bytes, at + 0x40)
       const type: number = bytes[at + 0x42]
-      if (type === 0 || nameLength < 2) {
+      if (type == 0 || nameLength < 2) {
         continue
       }
       const chars: number = Math.max(0, Math.floor(nameLength / 2) - 1)
@@ -231,7 +231,7 @@ function readOle(bytes: Uint8Array): OleFile {
   // mini stream 是根目录项指向的那条流
   let miniStream: Uint8Array = new Uint8Array(0)
   for (let i: number = 0; i < entries.length; i++) {
-    if (entries[i].type === 5) {
+    if (entries[i].type == 5) {
       const root: OleEntry = entries[i]
       if (root.size > 0) {
         miniStream = readChainBytes(bytes, fat, root.start, root.size, sectorSize)
@@ -242,7 +242,7 @@ function readOle(bytes: Uint8Array): OleFile {
 
   // miniFAT 本身也用常规扇区链存放
   const miniFat: number[] = []
-  if (miniFatCount > 0 && miniFatStart !== FREE_SECTOR) {
+  if (miniFatCount > 0 && miniFatStart != FREE_SECTOR) {
     const miniSectors: number[] = fatChain(fat, miniFatStart)
     const flat: number[] = readFatSectors(bytes, sectorSize, miniSectors)
     for (let i: number = 0; i < flat.length; i++) {
@@ -287,12 +287,12 @@ export function readOleStream(bytes: Uint8Array, name: string): Uint8Array | nul
   const ole: OleFile = readOle(bytes)
   let target: OleEntry | null = null
   for (let i: number = 0; i < ole.entries.length; i++) {
-    if (ole.entries[i].type === 2 && ole.entries[i].name === name) {
+    if (ole.entries[i].type == 2 && ole.entries[i].name == name) {
       target = ole.entries[i]
       break
     }
   }
-  if (target === null || target.size === 0) {
+  if (target == null || target.size == 0) {
     return null
   }
 
@@ -309,7 +309,7 @@ export function readOleStream(bytes: Uint8Array, name: string): Uint8Array | nul
   let current: number = target.start
   const guard: number = target.size / ole.miniSize + 1024
   let steps: number = 0
-  while (current !== END_OF_CHAIN && current !== FREE_SECTOR && written < target.size) {
+  while (current != END_OF_CHAIN && current != FREE_SECTOR && written < target.size) {
     steps += 1
     if (steps > guard) {
       throw new Error('OLE2 迷你流链异常（可能是文件损坏）')
@@ -339,11 +339,11 @@ function readUnicodeString(data: Uint8Array, offset: number, stop: number = -1):
     return ''
   }
   const chars: number = u16(data, offset)
-  if (chars === 0) {
+  if (chars == 0) {
     return ''
   }
   const flags: number = data[offset + 2]
-  const high: boolean = (flags & 0x01) !== 0
+  const high: boolean = (flags & 0x01) != 0
   let pos: number = offset + 3
   let out: string = ''
   for (let i: number = 0; i < chars; i++) {
@@ -431,13 +431,13 @@ function sstChars(cursor: SstCursor, chars: number, high: boolean): string {
         throw new Error('共享字符串在段边界被截断')
       }
       cursor.pos = cursor.starts[cursor.segment]
-      wide = (cursor.data[cursor.pos] & 0x01) !== 0
+      wide = (cursor.data[cursor.pos] & 0x01) != 0
       cursor.pos += 1
     }
     const available: number = cursor.ends[cursor.segment] - cursor.pos
     if (wide) {
       const count: number = Math.min(left, Math.floor(available / 2))
-      if (count === 0) {
+      if (count == 0) {
         throw new Error('共享字符串的宽字符在段边界被截断')
       }
       for (let i: number = 0; i < count; i++) {
@@ -465,16 +465,16 @@ function parseSst(cursor: SstCursor): string[] {
   for (let i: number = 0; i < limit; i++) {
     const chars: number = sstU16(cursor)
     const flags: number = sstByte(cursor)
-    const high: boolean = (flags & 0x01) !== 0
-    const rich: boolean = (flags & 0x08) !== 0
-    const extended: boolean = (flags & 0x04) !== 0
+    const high: boolean = (flags & 0x01) != 0
+    const rich: boolean = (flags & 0x08) != 0
+    const extended: boolean = (flags & 0x04) != 0
     const runs: number = rich ? sstU16(cursor) : 0
     const extSize: number = extended ? sstU32(cursor) : 0
     const text: string = sstChars(cursor, chars, high)
     sstSkip(cursor, runs * 4 + extSize)
     list.push(normalizeNewlines(text))
   }
-  if (total > 0 && list.length === 0) {
+  if (total > 0 && list.length == 0) {
     throw new Error('共享字符串表为空但计数不为零，文件可能已损坏')
   }
   return list
@@ -512,22 +512,22 @@ function readGlobals(stream: Uint8Array): Globals {
       break
     }
 
-    if (type === 0x0809) {
+    if (type == 0x0809) {
       // BOF：第 5、6 字节是子流类型
       const subtype: number = length >= 6 ? u16(stream, start + 2) : 0
-      if (biffVersion === 0 && length >= 4) {
+      if (biffVersion == 0 && length >= 4) {
         biffVersion = u16(stream, start)
       }
-      if (subtype === 0x0010) {
+      if (subtype == 0x0010) {
         sheetStart = pos
         break
       }
-    } else if (type === 0x00fc) {
+    } else if (type == 0x00fc) {
       // SST：把自身的 CONTINUE 记录一起接上
       const starts: number[] = [start]
       const ends: number[] = [stop]
       let probe: number = stop
-      while (probe + 4 <= stream.length && u16(stream, probe) === 0x003c) {
+      while (probe + 4 <= stream.length && u16(stream, probe) == 0x003c) {
         const contLength: number = u16(stream, probe + 2)
         starts.push(probe + 4)
         ends.push(probe + 4 + contLength)
@@ -540,15 +540,15 @@ function readGlobals(stream: Uint8Array): Globals {
       }
       pos = probe
       continue
-    } else if (type === 0x0022) {
+    } else if (type == 0x0022) {
       // 1904：Mac 老格式的日期系统标志，非零表示从 1904-01-01 起算
-      if (length >= 2 && u16(stream, start) !== 0) {
+      if (length >= 2 && u16(stream, start) != 0) {
         date1904 = true
       }
-    } else if (type === 0x00e0) {
+    } else if (type == 0x00e0) {
       // XF：偏移 2 是格式编号
       xfFormats.push(length >= 4 ? u16(stream, start + 2) : 0)
-    } else if (type === 0x041e) {
+    } else if (type == 0x041e) {
       // FORMAT：格式编号 + 字符串
       if (length >= 5) {
         customIds.push(u16(stream, start))
@@ -559,7 +559,7 @@ function readGlobals(stream: Uint8Array): Globals {
     pos = stop
   }
 
-  if (biffVersion !== 0 && biffVersion !== 0x0600) {
+  if (biffVersion != 0 && biffVersion != 0x0600) {
     throw new Error(
       '这个 xls 是 Excel 95 及更早的旧格式（BIFF' +
         (biffVersion >> 8).toString() +
@@ -603,7 +603,8 @@ function placeCell(grid: Grid, row: number, col: number, text: string): void {
   } else {
     grid.cells.set(row, line)
   }
-  while (line.length < col) {
+  // 同上：不补到 col 本身，line[col] 会越界
+  while (line.length <= col) {
     line.push('')
   }
   line[col] = text
@@ -618,7 +619,7 @@ function styleAt(xf: XfInfo[], index: number): XfInfo | null {
 }
 
 function numberCellText(value: number, style: XfInfo | null, date1904: boolean): string {
-  if (style !== null && style.date) {
+  if (style != null && style.date) {
     return excelSerialToText(value, date1904, style.withTime)
   }
   return numberToText(value)
@@ -643,34 +644,34 @@ function parseSheet(stream: Uint8Array, globals: Globals): CsvTable {
     if (stop > stream.length) {
       break
     }
-    if (type === 0x000a) {
+    if (type == 0x000a) {
       break
     }
 
-    if (type === 0x00fd && length >= 10) {
+    if (type == 0x00fd && length >= 10) {
       // LABELSST
       const row: number = u16(stream, start)
       const col: number = u16(stream, start + 2)
       const isst: number = u32(stream, start + 6)
       placeCell(grid, row, col, isst < shared.length ? shared[isst] : '')
-    } else if (type === 0x0204 && length >= 8) {
+    } else if (type == 0x0204 && length >= 8) {
       // LABEL（BIFF8 里少见，但有些导出工具会写）
       const row: number = u16(stream, start)
       const col: number = u16(stream, start + 2)
       placeCell(grid, row, col, normalizeNewlines(readUnicodeString(stream, start + 6, stop)))
-    } else if (type === 0x0203 && length >= 14) {
+    } else if (type == 0x0203 && length >= 14) {
       // NUMBER
       const row: number = u16(stream, start)
       const col: number = u16(stream, start + 2)
       const style: XfInfo | null = styleAt(xf, u16(stream, start + 4))
       placeCell(grid, row, col, numberCellText(readFloat64(stream, start + 6), style, date1904))
-    } else if (type === 0x027e && length >= 10) {
+    } else if (type == 0x027e && length >= 10) {
       // RK
       const row: number = u16(stream, start)
       const col: number = u16(stream, start + 2)
       const style: XfInfo | null = styleAt(xf, u16(stream, start + 4))
       placeCell(grid, row, col, numberCellText(decodeRk(u32(stream, start + 6)), style, date1904))
-    } else if (type === 0x00bd && length >= 12) {
+    } else if (type == 0x00bd && length >= 12) {
       // MULRK：一行里连续的多个 RK，末尾还有列号
       const row: number = u16(stream, start)
       const first: number = u16(stream, start + 2)
@@ -680,27 +681,27 @@ function parseSheet(stream: Uint8Array, globals: Globals): CsvTable {
         const style: XfInfo | null = styleAt(xf, u16(stream, at))
         placeCell(grid, row, first + i, numberCellText(decodeRk(u32(stream, at + 2)), style, date1904))
       }
-    } else if (type === 0x0205 && length >= 8) {
+    } else if (type == 0x0205 && length >= 8) {
       // BOOLERR
       const row: number = u16(stream, start)
       const col: number = u16(stream, start + 2)
       const value: number = stream[start + 6]
       const isError: number = stream[start + 7]
-      placeCell(grid, row, col, isError !== 0 ? errorText(value) : value !== 0 ? 'TRUE' : 'FALSE')
-    } else if (type === 0x0006 && length >= 14) {
+      placeCell(grid, row, col, isError != 0 ? errorText(value) : value != 0 ? 'TRUE' : 'FALSE')
+    } else if (type == 0x0006 && length >= 14) {
       // FORMULA：结果 8 字节，末两字节为 0xFFFF 时是特殊值
       const row: number = u16(stream, start)
       const col: number = u16(stream, start + 2)
       const style: XfInfo | null = styleAt(xf, u16(stream, start + 4))
-      const special: boolean = stream[start + 12] === 0xff && stream[start + 13] === 0xff
+      const special: boolean = stream[start + 12] == 0xff && stream[start + 13] == 0xff
       if (special) {
         const kind: number = stream[start + 6]
-        if (kind === 0) {
+        if (kind == 0) {
           pendingRow = row
           pendingCol = col
-        } else if (kind === 1) {
-          placeCell(grid, row, col, stream[start + 8] !== 0 ? 'TRUE' : 'FALSE')
-        } else if (kind === 2) {
+        } else if (kind == 1) {
+          placeCell(grid, row, col, stream[start + 8] != 0 ? 'TRUE' : 'FALSE')
+        } else if (kind == 2) {
           placeCell(grid, row, col, errorText(stream[start + 8]))
         } else {
           placeCell(grid, row, col, '')
@@ -708,12 +709,12 @@ function parseSheet(stream: Uint8Array, globals: Globals): CsvTable {
       } else {
         placeCell(grid, row, col, numberCellText(readFloat64(stream, start + 6), style, date1904))
       }
-    } else if (type !== 0x0207 && type !== 0x00d6 && pendingRow >= 0) {
+    } else if (type != 0x0207 && type != 0x00d6 && pendingRow >= 0) {
       // FORMULA 声明结果是字符串却没跟 STRING 记录：清掉，免得后面的 STRING 串到这一格
       pendingRow = -1
       pendingCol = -1
     }
-    if ((type === 0x0207 || type === 0x00d6) && pendingRow >= 0 && length >= 3) {
+    if ((type == 0x0207 || type == 0x00d6) && pendingRow >= 0 && length >= 3) {
       // STRING / RSTRING：接在 FORMULA 之后，存的是公式算出来的文本
       placeCell(
         grid,
@@ -728,7 +729,7 @@ function parseSheet(stream: Uint8Array, globals: Globals): CsvTable {
     pos = stop
   }
 
-  if (grid.rowCount === 0) {
+  if (grid.rowCount == 0) {
     return { headers: [], rows: [] } as CsvTable
   }
 
@@ -740,10 +741,10 @@ function parseSheet(stream: Uint8Array, globals: Globals): CsvTable {
     if (grid.cells.has(r)) {
       line = grid.cells.get(r) as string[]
     }
-    while (line.length > 0 && line[line.length - 1] === '') {
+    while (line.length > 0 && line[line.length - 1] == '') {
       line.pop()
     }
-    if (line.length === 0) {
+    if (line.length == 0) {
       continue
     }
     if (line.length > width) {
@@ -751,7 +752,7 @@ function parseSheet(stream: Uint8Array, globals: Globals): CsvTable {
     }
     lines.push(line)
   }
-  if (lines.length === 0) {
+  if (lines.length == 0) {
     return { headers: [], rows: [] } as CsvTable
   }
 
@@ -772,10 +773,10 @@ function parseSheet(stream: Uint8Array, globals: Globals): CsvTable {
 /** 解析 .xls 的第一个工作表。 */
 export function parseXls(bytes: Uint8Array): CsvTable {
   let stream: Uint8Array | null = readOleStream(bytes, 'Workbook')
-  if (stream === null) {
+  if (stream == null) {
     stream = readOleStream(bytes, 'Book')
   }
-  if (stream === null) {
+  if (stream == null) {
     throw new Error('xls 里找不到 Workbook 数据流，文件可能已损坏或加密')
   }
   const globals: Globals = readGlobals(stream)

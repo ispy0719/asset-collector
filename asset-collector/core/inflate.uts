@@ -1,4 +1,5 @@
 import { copyRange } from './chars.uts'
+import { dlog } from '../platform/dlog.uts'
 
 /**
  * DEFLATE 解压（RFC 1951），只支持 raw 流（不带 zlib 头和 adler32 校验）。
@@ -69,7 +70,7 @@ function ensureBits(st: BitState, need: number): void {
 
 /** 读 n 位（n <= 24），低位在前。 */
 function readBits(st: BitState, n: number): number {
-  if (n === 0) {
+  if (n == 0) {
     return 0
   }
   ensureBits(st, n)
@@ -113,7 +114,7 @@ function buildHuffman(lengths: number[], count: number): Huffman {
   }
   for (let i: number = 0; i < count; i++) {
     const len: number = lengths[i]
-    if (len !== 0) {
+    if (len != 0) {
       symbols[offsets[len]] = i
       offsets[len] += 1
     }
@@ -212,13 +213,13 @@ function readDynamicTables(st: BitState): Huffman[] {
     }
     let repeat: number = 0
     let value: number = 0
-    if (symbol === 16) {
-      if (lengths.length === 0) {
+    if (symbol == 16) {
+      if (lengths.length == 0) {
         throw new Error('DEFLATE 码长重复缺少前值')
       }
       value = lengths[lengths.length - 1]
       repeat = 3 + readBits(st, 2)
-    } else if (symbol === 17) {
+    } else if (symbol == 17) {
       repeat = 3 + readBits(st, 3)
     } else {
       repeat = 11 + readBits(st, 7)
@@ -243,7 +244,7 @@ function inflateBlockData(st: BitState, out: OutState, lit: Huffman, dist: Huffm
       appendByte(out, symbol)
       continue
     }
-    if (symbol === 256) {
+    if (symbol == 256) {
       return
     }
     const lenIndex: number = symbol - 257
@@ -265,40 +266,48 @@ function inflateBlockData(st: BitState, out: OutState, lit: Huffman, dist: Huffm
  * expectedSize 只用于预分配缓冲（zip 中央目录里有原始大小），传 0 也能正确工作。
  */
 export function inflateRaw(data: Uint8Array, expectedSize: number = 0): Uint8Array {
+  const t0: number = new Date().getTime()
   const st: BitState = { data, pos: 0, buf: 0, cnt: 0 } as BitState
   // expectedSize 来自压缩包自己声明的原始大小，不可信：钳到 64MB，超出的按需扩容
   const initial: number = expectedSize > 0 ? Math.min(expectedSize, 64 * 1024 * 1024) : 65536
   const out: OutState = { buf: new Uint8Array(initial), len: 0 } as OutState
 
   let last: boolean = false
+  let blocks: number = 0
   while (!last) {
-    last = readBits(st, 1) === 1
+    blocks += 1
+    last = readBits(st, 1) == 1
     const type: number = readBits(st, 2)
-    if (type === 0) {
+    if (type == 0) {
       alignToByte(st)
       const len: number = readBits(st, 16)
       const nlen: number = readBits(st, 16)
-      if ((len ^ 0xffff) !== nlen) {
+      if ((len ^ 0xffff) != nlen) {
         throw new Error('DEFLATE 存储块长度校验失败')
       }
       for (let i: number = 0; i < len; i++) {
         appendByte(out, readBits(st, 8))
       }
+      dlog('[inflate] 块' + blocks.toString() + ' 存储 出=' + out.len.toString() + ' +' + (new Date().getTime() - t0).toString() + 'ms')
       continue
     }
-    if (type === 1) {
+    if (type == 1) {
       inflateBlockData(st, out, fixedLiteralTable(), fixedDistanceTable())
+      dlog('[inflate] 块' + blocks.toString() + ' 固定 出=' + out.len.toString() + ' +' + (new Date().getTime() - t0).toString() + 'ms')
       continue
     }
-    if (type === 2) {
+    if (type == 2) {
       const tables: Huffman[] = readDynamicTables(st)
       inflateBlockData(st, out, tables[0], tables[1])
+      dlog('[inflate] 块' + blocks.toString() + ' 动态 出=' + out.len.toString() + ' +' + (new Date().getTime() - t0).toString() + 'ms')
       continue
     }
     throw new Error('DEFLATE 遇到非法的块类型')
   }
 
-  if (out.len === out.buf.length) {
+  dlog('[inflate] 结束 出=' + out.len.toString() + ' 块=' + blocks.toString() + ' +' + (new Date().getTime() - t0).toString() + 'ms')
+
+  if (out.len == out.buf.length) {
     return out.buf
   }
   return out.buf.slice(0, out.len)

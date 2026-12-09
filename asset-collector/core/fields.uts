@@ -81,7 +81,7 @@ export function commitEdits(
   const next: Record<string, string> = emptyRecord()
   for (let i: number = 0; i < names.length; i++) {
     const name: string = names[i]
-    if (name.length === 0) {
+    if (name.length == 0) {
       continue
     }
     // 下标取值在 Kotlin 后端返回 String?，这里必须按可空声明再判空，
@@ -103,7 +103,7 @@ export function commitEdits(
     }
     const current: string | null = next[edit.field]
     const before: string = current == null ? edit.before : current
-    if (before === edit.after) {
+    if (before == edit.after) {
       continue
     }
     next[edit.field] = edit.after
@@ -128,7 +128,7 @@ export function isConflict(before: string, values: string[]): boolean {
   }
   const first: string = values[0]
   for (let i: number = 1; i < values.length; i++) {
-    if (values[i] !== first) {
+    if (values[i] != first) {
       return true
     }
   }

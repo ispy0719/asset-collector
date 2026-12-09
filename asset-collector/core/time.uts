@@ -1,0 +1,53 @@
+/**
+ * 时间显示与「今日」判断。
+ *
+ * 存储里的 collectedAt / takenAt 一律是 `new Date().toISOString()`，也就是 UTC 带 Z。
+ * 直接拿来展示会差 8 小时；直接拿前 10 位当日期算「今日」，早上 8 点前采的会算到前一天。
+ * 所以展示与统计都必须先换算成本地时区，这里集中处理，别在页面里各写一份。
+ */
+
+function pad2(value: number): string {
+  return value < 10 ? '0' + value.toString() : value.toString()
+}
+
+/** 解析 ISO 字符串；无法解析返回 null（旧数据或手改过的文件都可能不合法）。 */
+function parseIso(iso: string | null): Date | null {
+  if (iso == null || iso.length == 0) {
+    return null
+  }
+  try {
+    const date: Date = new Date(iso)
+    // 无效日期 getTime() 返回 NaN；UTS 里用自比较判断，不依赖 isNaN
+    const ms: number = date.getTime()
+    if (ms != ms) {
+      return null
+    }
+    return date
+  } catch (error) {
+    return null
+  }
+}
+
+/** 本地日期，形如 2026-12-09。用于「今日已采集」这类按天统计。 */
+export function localDateOf(iso: string | null): string {
+  const date: Date | null = parseIso(iso)
+  if (date == null) {
+    return ''
+  }
+  return date.getFullYear().toString() + '-' + pad2(date.getMonth() + 1) + '-' + pad2(date.getDate())
+}
+
+/** 本地时间，形如 2026-12-09 21:19。用于记录页、导出表里给人看的列。 */
+export function localTimeOf(iso: string | null): string {
+  const date: Date | null = parseIso(iso)
+  if (date == null) {
+    return ''
+  }
+  return (
+    localDateOf(iso) +
+    ' ' +
+    pad2(date.getHours()) +
+    ':' +
+    pad2(date.getMinutes())
+  )
+}

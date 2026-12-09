@@ -95,7 +95,7 @@ export function resolveColumns(headers: string[]): string[] {
   const columns: string[] = []
   for (let i: number = 0; i < headers.length; i++) {
     const name: string = headers[i].trim()
-    if (name.length === 0 || columns.indexOf(name) >= 0) {
+    if (name.length == 0 || columns.indexOf(name) >= 0) {
       continue
     }
     columns.push(name)
@@ -108,7 +108,7 @@ function buildFields(headers: string[], row: string[]): Record<string, string> {
   const fields: Record<string, string> = emptyRecord()
   for (let i: number = 0; i < headers.length; i++) {
     const name: string = headers[i].trim()
-    if (name.length === 0) {
+    if (name.length == 0) {
       continue
     }
     const value: string = i < row.length ? row[i] : ''
@@ -138,7 +138,7 @@ export function buildImport(table: CsvTable, headerRow: number = 1): ImportSumma
         '。请确认选的是资产台账、且表头行包含「财政编号」。'
     )
   }
-  if (table.rows.length === 0) {
+  if (table.rows.length == 0) {
     throw new Error('表格没有数据行，请确认文件包含资产数据。')
   }
 
@@ -155,13 +155,13 @@ export function buildImport(table: CsvTable, headerRow: number = 1): ImportSumma
     const asset: ImportedAsset = { importRow, fields, code }
     assets.push(asset)
 
-    if (code.length === 0) {
+    if (code.length == 0) {
       emptyCodes += 1
       continue
     }
     validCodes += 1
     // ArkTS 运行时里 Map.get 取不到键返回的是 null，不是 undefined；
-    // 用 === undefined 判断会落空，接着对 null 调 push 就崩「Cannot read property push of null」。
+    // 用 == undefined 判断会落空，接着对 null 调 push 就崩「Cannot read property push of null」。
     // 先 has 再取，取到时必定是数组。
     if (!codeRows.has(code)) {
       codeRows.set(code, [importRow])
@@ -187,7 +187,7 @@ export function buildImport(table: CsvTable, headerRow: number = 1): ImportSumma
   const anomalies: ImportAnomaly[] = []
   for (let a: number = 0; a < assets.length; a++) {
     const asset: ImportedAsset = assets[a]
-    if (asset.code.length === 0) {
+    if (asset.code.length == 0) {
       anomalies.push({
         importRow: asset.importRow,
         kind: 'empty_code',

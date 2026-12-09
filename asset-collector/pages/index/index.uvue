@@ -1,7 +1,9 @@
 <template>
+  <!-- 鸿蒙 App 是 VDOM 模式、页面本身不滚；最外层必须 scroll-view + 内联 flex:1。 -->
+  <scroll-view style="flex:1">
   <view class="page">
     <view class="card">
-      <text class="title">财政资产采集</text>
+      <text class="title">资产盘点扫码</text>
       <text class="meta">人员代号：{{ collectorId.length > 0 ? collectorId : '未设置，请先到设置里填写' }}</text>
       <text class="meta">清单：{{ imported ? '已导入' : '未导入' }}</text>
       <view class="bar-wrap">
@@ -37,6 +39,7 @@
       </view>
     </view>
   </view>
+  </scroll-view>
 </template>
 
 <script lang="uts">
@@ -86,7 +89,10 @@ export default {
     this.boot()
   },
   onShow() {
-    this.refresh()
+    // uni-app x 里每个页面各有一份 core/session 模块实例，内存状态不共享：
+    // 在设置页存了人员代号、在导入页导入了清单，回首页时本页实例还是旧快照。
+    // 所以 onShow 必须重新从沙箱灌一次，只用 refresh() 会一直显示「未设置」。
+    this.boot()
     this.refreshExportPaths()
   },
   methods: {
@@ -113,7 +119,7 @@ export default {
      * 否则「重新选择发送方式」会对着一个已经不存在的文件反复失败。
      */
     async refreshExportPaths(): Promise<void> {
-      if (this.exportPaths.length === 0) {
+      if (this.exportPaths.length == 0) {
         return
       }
       const files = createFileGateway()
@@ -130,9 +136,9 @@ export default {
           alive.push(p)
         }
       }
-      if (alive.length !== this.exportPaths.length) {
+      if (alive.length != this.exportPaths.length) {
         this.exportPaths = alive
-        if (alive.length === 0) {
+        if (alive.length == 0) {
           this.exportMessage = '上次生成的 ZIP 已被系统清理，请重新点「导出并发送」'
         }
       }
@@ -198,7 +204,7 @@ export default {
      * 鸿蒙上微信不接收 zip 的系统分享，必须给多条不依赖该假设的通道。
      */
     async chooseSendChannel(): Promise<void> {
-      if (this.exportPaths.length === 0) {
+      if (this.exportPaths.length == 0) {
         uni.showToast({ title: '请先点「导出并发送」', icon: 'none' })
         return
       }
@@ -214,7 +220,7 @@ export default {
             success: (res) => resolve(res.tapIndex),
             // errMsg 在 ArkTS 上缺键可能是 null，直接取 .length 会崩，先判空。
             fail: (fail) => reject(new Error(
-              fail.errMsg == null || fail.errMsg.length === 0 ? '已取消选择' : fail.errMsg
+              fail.errMsg == null || fail.errMsg.length == 0 ? '已取消选择' : fail.errMsg
             ))
           })
         })
@@ -225,11 +231,11 @@ export default {
       if (index < 0 || index >= SEND_ITEMS.length) {
         return
       }
-      if (index === 4) {
+      if (index == 4) {
         uni.showToast({ title: 'ZIP 已保存，稍后可在下方复制路径', icon: 'none' })
         return
       }
-      if (index !== 3 && this.exportPaths.length > 1) {
+      if (index != 3 && this.exportPaths.length > 1) {
         // 系统分享 / 打开文档一次只能处理一个文件，面板会连着弹 N 次，
         // 提前说一声，不然用户以为卡住了。
         uni.showToast({
@@ -245,7 +251,7 @@ export default {
 
       // 「复制路径」只写一次剪贴板：多包时逐包复制会互相覆盖，最后只剩一个路径，
       // 用户按它去文件管理器只能找到一个包。这里把所有路径用换行拼起来一次复制。
-      if (index === 3) {
+      if (index == 3) {
         let all: string = ''
         for (let i: number = 0; i < this.exportPaths.length; i++) {
           if (i > 0) {
@@ -268,9 +274,9 @@ export default {
       for (let i: number = 0; i < this.exportPaths.length; i++) {
         const path: string = this.exportPaths[i]
         try {
-          if (index === 0) {
+          if (index == 0) {
             await share.shareFile(path, '资产采集离线包')
-          } else if (index === 1) {
+          } else if (index == 1) {
             await share.shareText(this.shareTextFor(path), '资产采集离线包')
           } else {
             await share.openWithSystem(path)
@@ -287,11 +293,11 @@ export default {
         }
       }
 
-      if (cancelled > 0 && ok === 0 && lastError.length === 0) {
+      if (cancelled > 0 && ok == 0 && lastError.length == 0) {
         uni.showToast({ title: '已取消发送，ZIP 仍保存在手机里', icon: 'none' })
         return
       }
-      if (ok === this.exportPaths.length) {
+      if (ok == this.exportPaths.length) {
         uni.showToast({ title: '已发起发送', icon: 'success' })
       } else if (ok > 0) {
         uni.showToast({ title: '部分包未发送，ZIP 仍在手机里', icon: 'none' })
@@ -304,11 +310,11 @@ export default {
     },
     async exportNow(): Promise<void> {
       const state = getState()
-      if (state.settings.collectorId.length === 0) {
+      if (state.settings.collectorId.length == 0) {
         uni.showToast({ title: '请先在设置里填写人员代号', icon: 'none' })
         return
       }
-      if (state.assets.length === 0) {
+      if (state.assets.length == 0) {
         uni.showToast({ title: '还没有导入资产清单', icon: 'none' })
         return
       }
@@ -344,7 +350,6 @@ export default {
 
 <style>
 .page {
-  flex: 1;
   padding: 16px;
   background-color: #f4f5f7;
 }

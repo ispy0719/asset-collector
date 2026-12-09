@@ -1,4 +1,9 @@
 <template>
+  <!-- 鸿蒙 App 是 VDOM 模式、页面本身不滚；最外层必须 scroll-view + 内联 flex:1。
+       取景层不能放在 scroll-view 里面：position:fixed 在滚动容器里量不到尺寸，
+       camera 组件拿到的宽高是 0，表现成「黑屏、相机不开」。 -->
+  <view class="page-root">
+  <scroll-view style="flex:1">
   <view class="page">
     <view class="card">
       <text class="title">扫码采集</text>
@@ -6,14 +11,14 @@
       <button class="primary" @click="startScan">开始扫码</button>
       <text class="hint">二维码破损时，可以在下面手动输入财政编号。</text>
       <view class="manual">
-        <input class="manual-input" v-model="manual" placeholder="输入财政编号" />
+        <input class="manual-input" :value="manual" @input="onManualInput" placeholder="输入财政编号" />
         <button class="secondary" @click="submitManual">查找</button>
       </view>
       <text v-if="message.length > 0" class="error">{{ message }}</text>
     </view>
 
     <view v-if="candidates.length > 0" class="card">
-      <text class="section warn">这个财政编号对应多行资产，请选择本次要采集的那一条</text>
+      <text class="section warn">这个编号对应多行资产，请选择本次要采集的那一条</text>
       <CandidateCard
         v-for="row in candidates"
         :key="row.importRow.toString()"
@@ -28,11 +33,32 @@
     </view>
 
     <view v-if="outsideCode.length > 0" class="card">
-      <text class="section warn">清单里没有这个财政编号</text>
+      <text class="section warn">清单里没有这个编号</text>
       <text class="meta">编号：{{ outsideCode }}</text>
       <text class="hint">如果这台资产确实存在，可以拍照登记为清单外资产，导出时会单独成表，不会污染原清单。</text>
       <button class="primary" @click="captureOutside">拍照登记为清单外资产</button>
     </view>
+  </view>
+
+  </scroll-view>
+
+  <!-- 取景层：camera 组件 mode="scanCode" 是 uni-app x 里唯一可用的扫码方案。
+       uni.scanCode 在安卓离线包里点了没反应（既不开相机也不回调 fail）。 -->
+  <view v-if="scanning" class="scan-layer">
+    <camera
+      class="scan-camera"
+      :resolution="'high'"
+      :mode="'scanCode'"
+      @scancode="onScanned"
+      @initdone="onCamInit"
+      @error="onCamError"
+      @stop="onCamStop"
+    />
+    <view class="scan-tip">
+      <text class="scan-tip-text">把二维码放进取景框，识别后自动返回</text>
+    </view>
+    <button class="scan-cancel" @click="stopScan">取消</button>
+  </view>
   </view>
 </template>
 
@@ -43,37 +69,45 @@ import { buildCandidateRows } from '../../core/view-models.uts'
 import type { CandidateRow } from '../../core/view-models.uts'
 import { getState, addOutsidePhoto, getOutsidePhotos } from '../../core/session.uts'
 import { isPickCancelled } from '../../core/platform.uts'
+import { loadState } from '../../platform/persist.uts'
 import { captureAndSave } from '../../platform/photo-store.uts'
+import { dlog } from '../../platform/dlog.uts'
 import CandidateCard from '../../components/CandidateCard.uvue'
 
 const candidates = ref<CandidateRow[]>([])
 const outsideCode = ref('')
 const message = ref('')
 const manual = ref('')
+const scanning = ref(false)
 
 // handleCode 必须定义在 startScan 之前：<script setup> 编译成 Kotlin 的局部函数，
 // 后面的局部函数对前面不可见，扫码回调里引用会报 Unresolved reference 'handleCode'。
-function handleCode(raw: string) {
+async function handleCode(raw: string) {
+  // 每个页面一份 core/session 实例：这个页面自己没灌过状态，
+  // 直接 getState() 会拿到空清单（表现为「还没有导入资产清单」）。
+  await loadState()
   candidates.value = []
   outsideCode.value = ''
   message.value = ''
 
   const state = getState()
-  if (state.assets.length === 0) {
+  if (state.assets.length == 0) {
     message.value = '还没有导入资产清单'
     return
   }
 
   const result = matchByCode(state.assets, raw)
-  if (result.code.length === 0) {
-    message.value = '这不是有效的财政编号'
+  if (result.code.length == 0) {
+    // 把扫到的原文带出来，现场才知道是码印错了还是扫到了别的码
+    const shown: string = raw.length > 30 ? raw.substring(0, 30) + '…' : raw
+    message.value = '这个二维码里没有可用的财政编号：' + shown
     return
   }
-  if (result.kind === 'unique') {
+  if (result.kind == 'unique') {
     uni.navigateTo({ url: '/pages/asset/asset?importRow=' + result.assets[0].importRow.toString() })
     return
   }
-  if (result.kind === 'multiple') {
+  if (result.kind == 'multiple') {
     candidates.value = buildCandidateRows(result)
     return
   }
@@ -81,33 +115,64 @@ function handleCode(raw: string) {
   message.value = '清单外资产，可拍照后单独导出'
 }
 
-function startScan() {
+async function startScan() {
+  await loadState()
   const state = getState()
-  if (state.settings.collectorId.length === 0) {
+  if (state.settings.collectorId.length == 0) {
     message.value = '请先在设置里填写人员代号，再开始采集'
     return
   }
-  if (state.assets.length === 0) {
+  if (state.assets.length == 0) {
     message.value = '还没有导入资产清单'
     return
   }
-  uni.scanCode({
-    onlyFromCamera: true,
-    scanType: ['qrCode'],
-    // 回调形参不写注解：让 UTS 按 uni 的 d.ts 推断成 ScanCodeSuccess，
-    // 自定义的 ScanResult 在 Kotlin 侧是另一个类，会类型不匹配。
-    success: (res) => {
-      handleCode(res.result)
-    },
-    fail: () => {
-      message.value = '扫码未完成，可以重试或手动输入编号'
-    }
-  })
+  message.value = ''
+  // 不用 uni.scanCode：在 uni-app x 安卓离线包里它静默无响应（不拉相机、也不回调 fail）。
+  // 官方推荐的是 camera 组件 mode="scanCode" + @scancode 事件，见
+  // hello-uni-app-x/pages/component/camera/camera-scan-code.uvue。
+  scanning.value = true
+}
+
+function stopScan() {
+  scanning.value = false
+}
+
+/** 相机初始化完成才会真正出画面；没有这条日志说明组件根本没启动。 */
+function onCamInit(event: UniCameraInitDoneEvent) {
+  const zoom: number | null = event.detail.maxZoom
+  dlog('[camera] initdone maxZoom=' + (zoom == null ? '?' : zoom.toString()))
+}
+
+function onCamError(event: UniCameraErrorEvent) {
+  const raw: string | null = event.detail.errMsg
+  const msg: string = raw == null ? '' : raw
+  dlog('[camera] error ' + (msg.length > 0 ? msg : 'unknown'))
+  scanning.value = false
+  message.value = '相机打不开：' + (msg.length > 0 ? msg : '请检查系统相机权限')
+}
+
+function onCamStop(event: UniCameraStopEvent) {
+  dlog('[camera] stop')
+}
+
+function onScanned(event: UniCameraScanCodeEvent) {
+  // detail.result 是 String?（相机可能只给出 type 没有内容），先收口再判空。
+  const raw: string | null = event.detail.result
+  if (raw == null || raw.length == 0) {
+    return
+  }
+  scanning.value = false
+  handleCode(raw)
 }
 
 function submitManual() {
   handleCode(manual.value)
   manual.value = ''
+}
+
+/** 用框架的 UniInputEvent 显式接收；自定义 detail 结构在 Kotlin 侧不会挂上监听。 */
+function onManualInput(event: UniInputEvent) {
+  manual.value = event.detail.value
 }
 
 function openAsset(importRow: number) {
@@ -118,7 +183,7 @@ function openAsset(importRow: number) {
 async function captureOutside(): Promise<void> {
   const state = getState()
   const code: string = outsideCode.value
-  if (code.length === 0) {
+  if (code.length == 0) {
     return
   }
   try {
@@ -153,8 +218,10 @@ async function captureOutside(): Promise<void> {
 </script>
 
 <style>
-.page {
+.page-root {
   flex: 1;
+}
+.page {
   padding: 16px;
   background-color: #f4f5f7;
 }
@@ -225,5 +292,37 @@ async function captureOutside(): Promise<void> {
   color: #1a6dff;
   border-radius: 8px;
   font-size: 14px;
+}
+.scan-layer {
+  position: fixed;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 99;
+  background-color: #000000;
+}
+.scan-camera {
+  width: 100%;
+  height: 100%;
+}
+.scan-tip {
+  position: absolute;
+  left: 24px;
+  right: 24px;
+  bottom: 120px;
+}
+.scan-tip-text {
+  font-size: 14px;
+  color: #ffffff;
+  text-align: center;
+}
+.scan-cancel {
+  position: absolute;
+  left: 24px;
+  right: 24px;
+  bottom: 48px;
+  color: #1a1a1a;
+  background-color: #ffffff;
 }
 </style>

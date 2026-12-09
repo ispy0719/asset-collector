@@ -7,12 +7,6 @@
  * 放在 platform/ 下是因为这些都是平台 API 的回调形状，core/ 不感知它们。
  */
 
-/** AssetField 的 edit / commit 事件载荷。 */
-export type FieldEdit = {
-  field: string
-  value: string
-}
-
 /** uni API fail 回调。errCode 用于识别「用户取消分享」等特定错误码。 */
 export type UniFail = {
   errMsg?: string
@@ -40,15 +34,12 @@ export type ScanResult = {
   result: string
 }
 
-/** switch 的 change 事件 detail。 */
-export type SwitchDetail = {
-  value: boolean
-}
-
-/** switch 的 change 事件。 */
-export type SwitchEvent = {
-  detail: SwitchDetail
-}
+/**
+ * 注意：input / blur / switch 这些组件事件**不要**在这里自定义结构。
+ * Kotlin 侧监听器要求的是框架自己那套类（UniInputEvent、UniInputBlurEvent、
+ * UniSwitchChangeEvent），结构对不上时编译能过、运行时监听不挂，表现为
+ * 「输入框里有字但 data 永远是空」。直接在 .uvue 里引用框架类型即可。
+ */
 
 /** showActionSheet 成功回调：tapIndex 是用户点中的按钮序号（从 0 开始）。 */
 export type ActionSheetResult = {

@@ -82,7 +82,7 @@ export function isPickCancelled(error: any): boolean {
 }
 
 function joinPath(baseDir: string, name: string): string {
-  if (baseDir.length === 0) {
+  if (baseDir.length == 0) {
     return name
   }
   if (baseDir.endsWith('/')) {
@@ -111,7 +111,7 @@ export async function exportPackages(
   files: FileGateway,
   baseDir: string
 ): Promise<string[]> {
-  if (pkgs.length === 0) {
+  if (pkgs.length == 0) {
     throw new Error('没有可导出的采集数据，导出包为空')
   }
   const paths: string[] = []

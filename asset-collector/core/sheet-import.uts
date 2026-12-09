@@ -81,7 +81,7 @@ function startsWithBytes(bytes: Uint8Array, prefix: number[]): boolean {
 
   for (let i: number = 0; i < prefix.length; i++) {
 
-    if (bytes[i] !== prefix[i]) {
+    if (bytes[i] != prefix[i]) {
 
       return false
 
@@ -105,7 +105,7 @@ export function extensionOf(path: string): string {
 
   const dot: number = base.lastIndexOf('.')
 
-  if (dot <= 0 || dot === base.length - 1) {
+  if (dot <= 0 || dot == base.length - 1) {
 
     return ''
 
@@ -151,13 +151,13 @@ function looksLikeText(bytes: Uint8Array): boolean {
 
     const byte: number = bytes[i]
 
-    if (byte === 0) {
+    if (byte == 0) {
 
       return false
 
     }
 
-    if (byte < 0x20 && byte !== 0x09 && byte !== 0x0a && byte !== 0x0d) {
+    if (byte < 0x20 && byte != 0x09 && byte != 0x0a && byte != 0x0d) {
 
       control += 1
 
@@ -175,7 +175,7 @@ function looksLikeText(bytes: Uint8Array): boolean {
 
 export function isSupportedFile(bytes: Uint8Array, path: string): boolean {
 
-  if (bytes.length === 0) {
+  if (bytes.length == 0) {
 
     return false
 
@@ -189,7 +189,7 @@ export function isSupportedFile(bytes: Uint8Array, path: string): boolean {
 
   const extension: string = extensionOf(path)
 
-  if (extension === 'csv' || extension === 'txt' || extension === 'xls' || extension === 'xlsx') {
+  if (extension == 'csv' || extension == 'txt' || extension == 'xls' || extension == 'xlsx') {
 
     return true
 
@@ -197,7 +197,7 @@ export function isSupportedFile(bytes: Uint8Array, path: string): boolean {
 
   // 鸿蒙的文件选择器经常给出没有后缀的临时路径，这种情况按内容判断
 
-  if (extension.length === 0) {
+  if (extension.length == 0) {
 
     return looksLikeText(bytes)
 
@@ -209,26 +209,31 @@ export function isSupportedFile(bytes: Uint8Array, path: string): boolean {
 
 
 
+/**
+ * UTF-16 解码（Excel「Unicode 文本」导出的 CSV 就是这个格式）。
+ *
+ * 不要写成 `out += String.fromCharCode(...)` 一把梭：Kotlin 的 String 不可变，
+ * 每次 `+=` 都要整串复制，整体是 O(n²)。百来 KB 的表就是上千万次字符拷贝，
+ * 表现成「导入卡住不动」。按 512 字符切块再 join，是线性的。
+ */
 function utf16Decode(bytes: Uint8Array, start: number, littleEndian: boolean): string {
-
-  let out: string = ''
-
+  const parts: string[] = []
+  let buffer: string = ''
   let i: number = start
-
   while (i + 1 < bytes.length) {
-
     const first: number = littleEndian ? bytes[i] : bytes[i + 1]
-
     const second: number = littleEndian ? bytes[i + 1] : bytes[i]
-
-    out += String.fromCharCode(first | (second << 8))
-
+    buffer += String.fromCharCode(first | (second << 8))
+    if (buffer.length >= 512) {
+      parts.push(buffer)
+      buffer = ''
+    }
     i += 2
-
   }
-
-  return out
-
+  if (buffer.length > 0) {
+    parts.push(buffer)
+  }
+  return parts.join('')
 }
 
 
@@ -265,7 +270,7 @@ function normalizeHeader(value: string): string {
 
   let text: string = value
 
-  if (text.length > 0 && charCode(text, 0) === 0xfeff) {
+  if (text.length > 0 && charCode(text, 0) == 0xfeff) {
 
     text = text.substring(1)
 
@@ -291,7 +296,7 @@ function headerScore(line: string[]): number {
 
     for (let j: number = 0; j < line.length; j++) {
 
-      if (normalizeHeader(line[j]) === column) {
+      if (normalizeHeader(line[j]) == column) {
 
         found = true
 
@@ -347,7 +352,7 @@ export function locateHeaderRow(table: CsvTable): HeaderLocation {
 
   const first: number = headerScore(lines[0])
 
-  if (first >= HEADER_MIN_HITS || lines.length === 1) {
+  if (first >= HEADER_MIN_HITS || lines.length == 1) {
 
     return { table: rebuildTable(lines, 0), headerRow: 1 } as HeaderLocation
 
@@ -423,7 +428,7 @@ function rebuildTable(lines: string[][], index: number): CsvTable {
 
 export function parseSheetFile(bytes: Uint8Array, path: string): SheetParseResult {
 
-  if (bytes.length === 0) {
+  if (bytes.length == 0) {
 
     throw new Error('文件是空的，可能没有下载完整')
 
@@ -435,19 +440,19 @@ export function parseSheetFile(bytes: Uint8Array, path: string): SheetParseResul
 
 
 
-  if (sniffed === 'xlsx') {
+  if (sniffed == 'xlsx') {
 
     return build(parseXlsx(bytes), 'xlsx', extension)
 
   }
 
-  if (sniffed === 'xls') {
+  if (sniffed == 'xls') {
 
     return build(parseXls(bytes), 'xls', extension)
 
   }
 
-  if (extension === 'xlsx' || extension === 'xls') {
+  if (extension == 'xlsx' || extension == 'xls') {
 
     throw new Error(
 
@@ -467,11 +472,11 @@ export function parseSheetFile(bytes: Uint8Array, path: string): SheetParseResul
 
 function build(table: CsvTable, format: SheetFormat, extension: string): SheetParseResult {
 
-  if (table.headers.length === 0) {
+  if (table.headers.length == 0) {
 
     throw new Error(
 
-      format === 'csv'
+      format == 'csv'
 
         ? 'CSV 里没有内容，请确认文件是「另存为 CSV UTF-8」且包含表头'
 

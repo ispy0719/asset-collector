@@ -1,22 +1,30 @@
 <template>
+  <!-- 鸿蒙 App 是 VDOM 模式、页面本身不滚；最外层必须 scroll-view + 内联 flex:1。 -->
+  <scroll-view style="flex:1">
   <view class="page">
     <view class="tabs">
       <view
         v-for="tab in tabs"
         :key="tab.key"
-        :class="tab.key === filter ? 'tab active' : 'tab'"
+        :class="tab.key == filter ? 'tab active' : 'tab'"
         @click="setFilter(tab.key)"
       >
         <text class="tab-text">{{ tab.label }}</text>
       </view>
     </view>
 
-    <view v-if="rows.length === 0" class="card">
+    <view v-if="rows.length == 0" class="card">
       <text class="meta">这里没有记录。先导入清单，再扫码拍照。</text>
     </view>
 
+    <!-- 鸿蒙 VDOM 模式一次渲染上千卡片会卡死主线程（AppFreeze 强杀），
+         所以只渲染前面有限条，超出部分用文字提示，靠筛选缩小范围。 -->
+    <view v-if="rows.length > renderLimit" class="card">
+      <text class="meta">共 {{ rows.length }} 条，为避免卡顿只显示前 {{ renderLimit }} 条。用上方标签筛选可查看其他记录。</text>
+    </view>
+
     <view
-      v-for="row in rows"
+      v-for="row in visibleRows"
       :key="row.importRow.toString()"
       class="card"
       @click="openAsset(row.importRow)"
@@ -27,10 +35,11 @@
       </view>
       <text class="meta">第 {{ row.importRow }} 行 · {{ row.assetCode.length > 0 ? row.assetCode : '无资产编号' }}</text>
       <text class="meta">照片 {{ row.photoCount }} 张 · 改动 {{ row.changeCount }} 次</text>
-      <text v-if="row.collectedAt !== null" class="meta">{{ row.collectedAt }}</text>
+      <text v-if="row.timeText.length > 0" class="meta">{{ row.timeText }}</text>
       <button v-if="row.photoCount > 0" class="delete" @click.stop="askDelete(row.importRow)">删除采集记录</button>
     </view>
   </view>
+  </scroll-view>
 </template>
 
 <script lang="uts">
@@ -44,11 +53,17 @@ import type { AppState, CollectionRecord } from '../../core/store.uts'
 import { removePhotoFile } from '../../platform/photo-store.uts'
 import { loadState, saveState } from '../../platform/persist.uts'
 
+const RENDER_LIMIT: number = 200
+
 export default {
   data() {
     return {
-      filter: 'all' as RecordFilter,
+      // 默认只显示已采集：进页面不渲染 1600+ 行，避免鸿蒙 VDOM 卡死白屏。
+      // 想看全部可切「全部」标签（底部只渲染前 RENDER_LIMIT 条）。
+      filter: 'collected' as RecordFilter,
       rows: [] as RecordRow[],
+      visibleRows: [] as RecordRow[],
+      renderLimit: RENDER_LIMIT as number,
       // 必须空数组 + 元素类型：直接写对象字面量数组会被推成
       // UTSArray<UTSJSONObject>，模板里 tab.key / tab.label 在 Kotlin 侧就没有这两个成员。
       tabs: [] as FilterTab[]
@@ -72,6 +87,12 @@ export default {
     },
     applyFilter() {
       this.rows = filterRecords(buildRecordRows(getState()), this.filter)
+      // 只把前 RENDER_LIMIT 条交给模板渲染，避免上千节点阻塞主线程。
+      const shown: RecordRow[] = []
+      for (let i: number = 0; i < this.rows.length && i < RENDER_LIMIT; i++) {
+        shown.push(this.rows[i])
+      }
+      this.visibleRows = shown
     },
     setFilter(key: string) {
       this.filter = key as RecordFilter
@@ -107,12 +128,12 @@ export default {
       const state: AppState = getState()
       let record: CollectionRecord | null = null
       for (let i: number = 0; i < state.records.length; i++) {
-        if (state.records[i].importRow === importRow) {
+        if (state.records[i].importRow == importRow) {
           record = state.records[i]
         }
       }
       try {
-        if (record !== null) {
+        if (record != null) {
           for (let p: number = 0; p < record.photos.length; p++) {
             await removePhotoFile(record.photos[p].fileName)
           }
@@ -140,7 +161,6 @@ export default {
 
 <style>
 .page {
-  flex: 1;
   padding: 16px;
   background-color: #f4f5f7;
 }

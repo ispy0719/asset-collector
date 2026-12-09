@@ -15,24 +15,37 @@ export type MatchResult = {
  * 由调用方提示“这不是有效的资产二维码”，而不是硬塞进文件名。
  */
 export function extractAssetCode(raw: string): string {
+  const whole: string = wholeCode(raw)
+  if (whole.length > 0) {
+    return whole
+  }
+  // 实际资产标签上的二维码很多不是纯编号：有的是 http://host/asset?id=xxx，
+  // 有的是「编号:xxx」或 JSON。整串含冒号斜杠会被判非法，这时退一步，
+  // 在原文里找最长的一段「字母数字和短横」。找到的串仍然要和清单匹配，
+  // 匹配不上只会提示「清单里没有这个编号」，不会写错数据。
+  return longestToken(raw)
+}
+
+/** 整串就是干净编号（不含路径符 / 控制字符）时直接采用。 */
+function wholeCode(raw: string): string {
   const code: string = raw.trim()
-  if (code.length === 0 || code.length > MAX_CODE_LENGTH) {
+  if (code.length == 0 || code.length > MAX_CODE_LENGTH) {
     return ''
   }
   for (let i: number = 0; i < code.length; i++) {
     const c: number = charCode(code, i)
     const illegal: boolean =
       c < 32 ||
-      c === 127 ||
-      c === 92 || // \
-      c === 47 || // /
-      c === 58 || // :
-      c === 42 || // *
-      c === 63 || // ?
-      c === 34 || // "
-      c === 60 || // <
-      c === 62 || // >
-      c === 124 // |
+      c == 127 ||
+      c == 92 || // \
+      c == 47 || // /
+      c == 58 || // :
+      c == 42 || // *
+      c == 63 || // ?
+      c == 34 || // "
+      c == 60 || // <
+      c == 62 || // >
+      c == 124 // |
     if (illegal) {
       return ''
     }
@@ -40,24 +53,174 @@ export function extractAssetCode(raw: string): string {
   return code
 }
 
-/** 按财政编号查找候选行；重复编号返回全部候选，绝不自动取第一行。 */
-export function matchByCode(assets: ImportedAsset[], rawCode: string): MatchResult {
-  const code: string = extractAssetCode(rawCode)
-  if (code.length === 0) {
-    return { kind: 'none', assets: [], code } as MatchResult
+function isTokenChar(c: number): boolean {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45
+}
+
+/** 取原文里最长的一段连续合法字符；短于 10 的不算，避免把 id 之类当成编号。 */
+function longestToken(raw: string): string {
+  let best: string = ''
+  let start: number = -1
+  for (let i: number = 0; i <= raw.length; i++) {
+    const inRange: boolean = i < raw.length && isTokenChar(charCode(raw, i))
+    if (inRange) {
+      if (start < 0) {
+        start = i
+      }
+      continue
+    }
+    if (start >= 0) {
+      const token: string = raw.substring(start, i)
+      if (token.length >= 10 && token.length <= MAX_CODE_LENGTH && token.length > best.length) {
+        best = token
+      }
+      start = -1
+    }
   }
+  return best
+}
+
+/** 按给定编号收集候选行；重复编号返回全部候选，绝不自动取第一行。 */
+function collectByCode(assets: ImportedAsset[], code: string): MatchResult {
   const hits: ImportedAsset[] = []
   for (let i: number = 0; i < assets.length; i++) {
     const asset: ImportedAsset = assets[i]
-    if (asset.code.length > 0 && asset.code === code) {
+    if (asset.code.length > 0 && asset.code == code) {
       hits.push(asset)
     }
   }
-  if (hits.length === 1) {
+  if (hits.length == 1) {
     return { kind: 'unique', assets: hits, code } as MatchResult
   }
   if (hits.length > 1) {
     return { kind: 'multiple', assets: hits, code } as MatchResult
   }
   return { kind: 'none', assets: [], code } as MatchResult
+}
+
+/**
+ * 从复合文本里反向识别清单中已有的财政编号。
+ *
+ * 真实资产标签二维码不止一个财政编号：常见还有「资产编号/存放地点」多行文本、
+ * key=value、带参数的 URL 等。extractAssetCode 对这些一律返回空串（换行/冒号
+ * 非法），整串匹配必然失败。既然财政编号是 12–24 位的字母数字混合，几乎不可能
+ * 被别的文字包含，直接在原始文本里找清单里已有的编号最稳——不依赖二维码格式。
+ *
+ * 为避免短编号恰好是长编号的子串造成误判，按编号长度从长到短检查，
+ * 命中第一个即返回；且要求该编号在文本中不与字母/数字相邻（边界检查），
+ * 防止 '...1900000' 这样的截断片段命中完整编号。
+ */
+function findEmbeddedCode(assets: ImportedAsset[], raw: string): string {
+  // 单次遍历取「命中且最长」的编号：不做 seen.indexOf 去重/排序，避免
+  // 1616 行时又引入一次 O(n²) 比较（鸿蒙上同样会触发 AppFreeze）。
+  // 命中更长编号时覆盖，天然满足「长编号优先于它的子串」。
+  let best: string = ''
+  for (let i: number = 0; i < assets.length; i++) {
+    const code: string = assets[i].code
+    if (code.length == 0 || code.length <= best.length) {
+      continue
+    }
+    const at: number = raw.indexOf(code)
+    if (at < 0) {
+      continue
+    }
+    // 边界检查：命中位置前后不能紧挨字母或数字，避免编号片段误命中
+    const beforeOk: boolean = at == 0 || !isAlphaDigit(charCode(raw, at - 1))
+    const end: number = at + code.length
+    const afterOk: boolean = end >= raw.length || !isAlphaDigit(charCode(raw, end))
+    if (beforeOk && afterOk) {
+      best = code
+    }
+  }
+  return best
+}
+
+function isAlphaDigit(c: number): boolean {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+/** 资产编号字段名。现场资产标签上的二维码印的通常是这一列，不是财政编号。 */
+export const ASSET_CODE_FIELD: string = '资产编号'
+
+function assetCodeOf(asset: ImportedAsset): string {
+  const value: string | null = asset.fields[ASSET_CODE_FIELD]
+  return value == null ? '' : value.trim()
+}
+
+/** 按资产编号匹配，逻辑与 collectByCode 一致：重复时返回全部候选。 */
+function collectByAssetCode(assets: ImportedAsset[], code: string): MatchResult {
+  const hits: ImportedAsset[] = []
+  for (let i: number = 0; i < assets.length; i++) {
+    const asset: ImportedAsset = assets[i]
+    if (assetCodeOf(asset) == code) {
+      hits.push(asset)
+    }
+  }
+  if (hits.length == 1) {
+    return { kind: 'unique', assets: hits, code } as MatchResult
+  }
+  if (hits.length > 1) {
+    return { kind: 'multiple', assets: hits, code } as MatchResult
+  }
+  return { kind: 'none', assets: [], code } as MatchResult
+}
+
+/** 在复合文本里找清单中已有的资产编号（边界检查同 findEmbeddedCode）。 */
+function findEmbeddedAssetCode(assets: ImportedAsset[], raw: string): string {
+  let best: string = ''
+  for (let i: number = 0; i < assets.length; i++) {
+    const code: string = assetCodeOf(assets[i])
+    if (code.length == 0 || code.length <= best.length) {
+      continue
+    }
+    const at: number = raw.indexOf(code)
+    if (at < 0) {
+      continue
+    }
+    const beforeOk: boolean = at == 0 || !isAlphaDigit(charCode(raw, at - 1))
+    const end: number = at + code.length
+    const afterOk: boolean = end >= raw.length || !isAlphaDigit(charCode(raw, end))
+    if (beforeOk && afterOk) {
+      best = code
+    }
+  }
+  return best
+}
+
+/**
+ * 按编号查找候选行；重复编号返回全部候选，绝不自动取第一行。
+ *
+ * 四级匹配，从最可靠到最宽松：
+ *   1. 整串就是财政编号（手动输入、纯编号二维码）
+ *   2. 复合文本里包含清单中的财政编号（URL / 多行标签）
+ *   3. 整串就是资产编号（现场标签二维码的常见格式，如 06-71-1-6-07-0306-0006）
+ *   4. 复合文本里包含清单中的资产编号
+ * 顺序不能反：先认财政编号，避免同一串同时命中两种编号时选错。
+ */
+export function matchByCode(assets: ImportedAsset[], rawCode: string): MatchResult {
+  // 先走纯编号 Fast Path（手动输入 / 老版二维码 / 现有测试）
+  const code: string = extractAssetCode(rawCode)
+  if (code.length > 0) {
+    const exact: MatchResult = collectByCode(assets, code)
+    if (exact.kind != 'none') {
+      return exact
+    }
+  }
+  // 整串没命中：把原始扫码文本当作复合内容，反向找清单里已有的编号
+  const embedded: string = findEmbeddedCode(assets, rawCode)
+  if (embedded.length > 0) {
+    return collectByCode(assets, embedded)
+  }
+  // 现场标签二维码印的是资产编号：整串命中一次
+  if (code.length > 0) {
+    const byAssetCode: MatchResult = collectByAssetCode(assets, code)
+    if (byAssetCode.kind != 'none') {
+      return byAssetCode
+    }
+  }
+  const embeddedAssetCode: string = findEmbeddedAssetCode(assets, rawCode)
+  if (embeddedAssetCode.length > 0) {
+    return collectByAssetCode(assets, embeddedAssetCode)
+  }
+  return { kind: 'none', assets: [], code: code } as MatchResult
 }

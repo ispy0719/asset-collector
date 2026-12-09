@@ -5,7 +5,7 @@ const BOM: string = '\uFEFF'
 
 /** 去掉文件开头的 BOM，其余字符原样保留。 */
 export function stripBom(text: string): string {
-  if (text.length > 0 && charCode(text, 0) === 0xfeff) {
+  if (text.length > 0 && charCode(text, 0) == 0xfeff) {
     return text.substring(1)
   }
   return text
@@ -14,7 +14,7 @@ export function stripBom(text: string): string {
 /** 整行都是空字符串时视为空行。 */
 function isBlankRow(row: string[]): boolean {
   for (let i: number = 0; i < row.length; i++) {
-    if (row[i] !== '') {
+    if (row[i] != '') {
       return false
     }
   }
@@ -39,8 +39,8 @@ export function parseCsv(text: string): CsvTable {
     const ch: string = src.charAt(i)
 
     if (inQuotes) {
-      if (ch === '"') {
-        if (i + 1 < len && src.charAt(i + 1) === '"') {
+      if (ch == '"') {
+        if (i + 1 < len && src.charAt(i + 1) == '"') {
           field += '"'
           i += 2
           continue
@@ -54,25 +54,25 @@ export function parseCsv(text: string): CsvTable {
       continue
     }
 
-    if (ch === '"' && field.length === 0) {
+    if (ch == '"' && field.length == 0) {
       inQuotes = true
       i += 1
       continue
     }
 
-    if (ch === ',') {
+    if (ch == ',') {
       row.push(field)
       field = ''
       i += 1
       continue
     }
 
-    if (ch === '\r') {
+    if (ch == '\r') {
       row.push(field)
       field = ''
       allRows.push(row)
       row = []
-      if (i + 1 < len && src.charAt(i + 1) === '\n') {
+      if (i + 1 < len && src.charAt(i + 1) == '\n') {
         i += 2
       } else {
         i += 1
@@ -80,7 +80,7 @@ export function parseCsv(text: string): CsvTable {
       continue
     }
 
-    if (ch === '\n') {
+    if (ch == '\n') {
       row.push(field)
       field = ''
       allRows.push(row)
@@ -104,7 +104,7 @@ export function parseCsv(text: string): CsvTable {
     allRows.pop()
   }
 
-  if (allRows.length === 0) {
+  if (allRows.length == 0) {
     return { headers: [], rows: [] } as CsvTable
   }
 

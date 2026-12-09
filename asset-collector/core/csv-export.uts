@@ -4,6 +4,7 @@ import type { AppState, CollectionRecord, FieldChange, PhotoRef } from './store.
 import type { ImportedAsset } from './importer.uts'
 import { charCode } from './chars.uts'
 import { textOrEmpty } from './text.uts'
+import { localTimeOf } from './time.uts'
 
 const BOM: string = '\uFEFF'
 const EOL: string = '\r\n'
@@ -20,7 +21,7 @@ function escapeCell(value: string): string {
   let needsQuote: boolean = false
   for (let i: number = 0; i < value.length; i++) {
     const c: number = charCode(value, i)
-    if (c === 44 || c === 34 || c === 13 || c === 10) {
+    if (c == 44 || c == 34 || c == 13 || c == 10) {
       needsQuote = true
       break
     }
@@ -31,7 +32,7 @@ function escapeCell(value: string): string {
   let escaped: string = ''
   for (let i: number = 0; i < value.length; i++) {
     const ch: string = value.charAt(i)
-    if (ch === '"') {
+    if (ch == '"') {
       escaped += '""'
     } else {
       escaped += ch
@@ -68,7 +69,7 @@ function fieldOf(asset: ImportedAsset, name: string): string {
 
 function findAsset(state: AppState, importRow: number): ImportedAsset | null {
   for (let i: number = 0; i < state.assets.length; i++) {
-    if (state.assets[i].importRow === importRow) {
+    if (state.assets[i].importRow == importRow) {
       return state.assets[i]
     }
   }
@@ -77,7 +78,7 @@ function findAsset(state: AppState, importRow: number): ImportedAsset | null {
 
 function findRecord(state: AppState, importRow: number): CollectionRecord | null {
   for (let i: number = 0; i < state.records.length; i++) {
-    if (state.records[i].importRow === importRow) {
+    if (state.records[i].importRow == importRow) {
       return state.records[i]
     }
   }
@@ -85,7 +86,7 @@ function findRecord(state: AppState, importRow: number): CollectionRecord | null
 }
 
 function photoNames(record: CollectionRecord | null): string {
-  if (record === null) {
+  if (record == null) {
     return ''
   }
   let names: string = ''
@@ -98,34 +99,47 @@ function photoNames(record: CollectionRecord | null): string {
   return names
 }
 
+/** 导出时固定追加在末尾的列；源清单若已自带同名列必须跳过，否则表头重复、整行错位。 */
+const TAIL_COLUMNS: string[] = ['照片文件名', '采集状态', '采集时间', '采集备注', '人员代号']
+const ROW_KEY_COLUMN: string = '导入行号'
+
 export function buildUpdatedCsv(state: AppState): string {
   // 列顺序跟随真实表头：源表没有「二维码」时绝不凭空补列，否则回写原表会错列。
   // 兼容老版本 state.json / 外部构造的 AppState：没有 columns 时回退到 22 列标准表头。
-  const columns: string[] = state.columns == null || state.columns.length === 0
+  const columns: string[] = state.columns == null || state.columns.length == 0
     ? CANONICAL_COLUMNS
     : state.columns
-  const header: string[] = ['导入行号']
+  // 用 29 列「资产总表」导入时 columns 里已经带了导入行号与采集列，
+  // 直接追加会得到 35 列表头（表头两遍、数据一遍），汇总时整行错位。
+  const kept: string[] = []
   for (let i: number = 0; i < columns.length; i++) {
-    header.push(columns[i])
+    const name: string = columns[i]
+    if (name == ROW_KEY_COLUMN || TAIL_COLUMNS.indexOf(name) >= 0) {
+      continue
+    }
+    kept.push(name)
   }
-  header.push('照片文件名')
-  header.push('采集状态')
-  header.push('采集时间')
-  header.push('采集备注')
-  header.push('人员代号')
+
+  const header: string[] = [ROW_KEY_COLUMN]
+  for (let i: number = 0; i < kept.length; i++) {
+    header.push(kept[i])
+  }
+  for (let i: number = 0; i < TAIL_COLUMNS.length; i++) {
+    header.push(TAIL_COLUMNS[i])
+  }
 
   const lines: string[] = [toLine(header)]
   for (let i: number = 0; i < state.assets.length; i++) {
     const asset: ImportedAsset = state.assets[i]
     const record: CollectionRecord | null = findRecord(state, asset.importRow)
     const cells: string[] = [asset.importRow.toString()]
-    for (let c: number = 0; c < columns.length; c++) {
-      cells.push(fieldOf(asset, columns[c]))
+    for (let c: number = 0; c < kept.length; c++) {
+      cells.push(fieldOf(asset, kept[c]))
     }
     cells.push(photoNames(record))
-    cells.push(record === null ? '未采集' : record.status)
-    cells.push(record === null || record.collectedAt === null ? '' : record.collectedAt)
-    cells.push(record === null ? '' : record.remark)
+    cells.push(record == null ? '未采集' : record.status)
+    cells.push(record == null ? '' : localTimeOf(record.collectedAt))
+    cells.push(record == null ? '' : record.remark)
     cells.push(state.settings.collectorId)
     lines.push(toLine(cells))
   }
@@ -139,13 +153,13 @@ export function buildChangesCsv(state: AppState): string {
     const change: FieldChange = state.changes[i]
     const asset: ImportedAsset | null = findAsset(state, change.importRow)
     const cells: string[] = [
-      asset === null ? '' : fieldOf(asset, '财政编号'),
-      asset === null ? '' : fieldOf(asset, '资产编号'),
+      asset == null ? '' : fieldOf(asset, '财政编号'),
+      asset == null ? '' : fieldOf(asset, '资产编号'),
       change.importRow.toString(),
       change.field,
       change.before,
       change.after,
-      change.changedAt,
+      localTimeOf(change.changedAt),
       change.collectorId,
       ''
     ]
@@ -163,12 +177,12 @@ export function buildRelationsCsv(state: AppState): string {
     for (let p: number = 0; p < record.photos.length; p++) {
       const photo: PhotoRef = record.photos[p]
       const cells: string[] = [
-        asset === null ? '' : fieldOf(asset, '财政编号'),
-        asset === null ? '' : fieldOf(asset, '资产编号'),
+        asset == null ? '' : fieldOf(asset, '财政编号'),
+        asset == null ? '' : fieldOf(asset, '资产编号'),
         record.importRow.toString(),
         photo.fileName,
-        asset === null ? '' : asset.code,
-        photo.takenAt,
+        asset == null ? '' : asset.code,
+        localTimeOf(photo.takenAt),
         '',
         record.status,
         state.settings.collectorId,
@@ -181,10 +195,10 @@ export function buildRelationsCsv(state: AppState): string {
 }
 
 function anomalyLabel(kind: string): string {
-  if (kind === 'empty_code') {
+  if (kind == 'empty_code') {
     return '财政编号为空'
   }
-  if (kind === 'duplicate_code') {
+  if (kind == 'duplicate_code') {
     return '财政编号重复'
   }
   return kind
@@ -219,7 +233,7 @@ export function buildOutsideCsv(outside: OutsideAsset[]): string {
       }
       names += item.photoNames[p]
     }
-    lines.push(toLine([item.code, names, item.code, item.takenAt, '', item.collectorId, '清单外资产']))
+    lines.push(toLine([item.code, names, item.code, localTimeOf(item.takenAt), '', item.collectorId, '清单外资产']))
   }
   return joinLines(lines)
 }
