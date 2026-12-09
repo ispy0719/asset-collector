@@ -1,9 +1,9 @@
 {
   "name": "asset-collector",
-  "version": "0.1.0",
+  "version": "0.2.7",
   "private": true,
   "type": "module",
-  "description": "财政资产采集器：uni-app x 三端离线采集（Android / iOS / HarmonyOS NEXT）",
+  "description": "资产盘点扫码：uni-app x 三端离线采集（Android / iOS / HarmonyOS NEXT）",
   "scripts": {
     "test": "vitest run",
     "test:py": "python -m unittest discover -s tests -p \"test_*.py\"",

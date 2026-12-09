@@ -1,4 +1,4 @@
-# 财政资产采集器（uni-app x 三端）
+# 资产盘点扫码器（uni-app x 三端）
 
 离线扫码拍照采集器：导入资产清单（按源表真实表头，二维码可选） → 扫二维码读取财政编号 → 显示并修改常用字段 → 拍照 → 导出 ZIP 并自选发送方式 → 电脑端合并。
 
@@ -84,7 +84,7 @@ python tools/gen_qrcode_labels.py --source "信息资产（新）xlsx(1).xlsx" -
 python tools/build_harmony_hap.py            # 一次性构建，产物在 out/harmony-build/，约 13.2 MB 未签名 HAP
 ```
 
-产物 `out/hap/财政资产采集-0.1.0-unsigned.hap`。**未签名装不上真机**。
+产物 `out/hap/资产盘点扫码-0.1.0-unsigned.hap`。**未签名装不上真机**。
 
 签名分两步（本机实测可行，勿用 `--sign`）：
 1. 在 DevEco Studio 打开 `out/harmony-build/` 工程，用华为账号 + 真机「自动生成签名」，
@@ -95,8 +95,15 @@ python tools/build_harmony_hap.py            # 一次性构建，产物在 out/h
 
 构建原理、模板选择等三个已知坑也都在 [docs/鸿蒙构建说明.md](docs/鸿蒙构建说明.md)。
 
-Android 已有离线打包脚本 `tools/build_android_apk.py`（DCloud 官方 SDK 模板 → 可安装 APK，含测试签名），
-前置 SDK/CLI/JDK 齐备时可跑；截至 2026-12-09 尚未在本机实跑产出，状态见下方构建状态表。
+**Android APK：已本地产出** —— `out/apk/资产盘点扫码-0.1.0.apk`（114 MB）。
+包名 `cn.shanghai.xiangshan.assetcollect`、versionCode 100、minSdk 24 / targetSdk 36、
+arm64-v8a + armeabi-v7a、自有证书 `out/android/asset-collector.jks`（别名 `assetinventory`）。
+装机、启动与功能项尚待在安卓真机确认，必测清单见 **[docs/安卓打包说明.md](docs/安卓打包说明.md)**。
+
+打包走的是离线链路（不需要 DCloud 账号）：
+`HBuilderX cli publish app-android --type appResource` 出 Kotlin/资源 →
+`tools/build_android_apk.py` 套 DCloud 原生工程模板 + Gradle 编译 + apksigner 校验。
+脚本已内置 ABI 精简（剔除 x86，254 MB → 114 MB）、无用依赖裁剪与启动图标替换。
 
 ## 目录结构
 
@@ -134,6 +141,10 @@ asset-collector/
 tools/make_import_csv.py  源表 → App 导入用 CSV（跟随真实表头，二维码可选），另出待补编号/重复编号清单（仅标准库 + openpyxl）
 tools/make_sheet_fixtures.py  生成 xls/xlsx/zip 解析用的样本文件（xlwt + openpyxl + 手写 XML）
 tools/merge_offline.py  电脑端合并脚本（仅标准库）
+tools/export_merge_excel.py  多个导出包 → 校验并合并成带照片缩略图和二维码图片的 Excel 总表（openpyxl + Pillow + qrcode）
+tools/export_merge_excel_gui.py  上述工具的图形界面版（tkinter），双击选文件即可，供打包 exe 使用
+tools/build_exe.ps1  用 PyInstaller 把图形界面版打包成单文件 exe（其他电脑免装 Python）
+tools/make_icon.py  生成应用图标 tools/assets/app.ico（Pillow 绘制；--variant checklist|camera|table 三种方案，改完重跑打包脚本即可换图标）
 tools/gen_qrcode_labels.py  按财政编号批量生成二维码标签（qrcode + Pillow，PDF 自写）
 tools/build_harmony_hap.py  命令行构建鸿蒙 HAP（编译 → 套模板 → hvigor assembleHap）
 tools/verify_qr.mjs         用独立解码器 jsQR 回读二维码图片，核对内容
@@ -214,6 +225,37 @@ python tools/merge_offline.py \
   --out tests/fixtures/merge_out
 ```
 
+导出包一键转 Excel（多个 ZIP 校验合并，照片缩略图可点击看原图、二维码可扫）：
+
+```bash
+python tools/export_merge_excel.py \
+  --packages 采集包1.zip 采集包2.zip \
+  --out out/资产盘点汇总.xlsx
+# 只给已采集的资产生成二维码：追加 --qr-only-collected
+# 调整缩略图尺寸：--photo-size 120 --qr-size 80 --max-photos 8
+# 不导出原图/不加图片超链接：追加 --no-originals
+```
+
+输出工作簿：`资产总表`（原列 +「照片」缩略图列 +「资产二维码」可扫图片列）、`校验报告`（空/重复编号、扫码不符、照片缺失、包间差异）、`冲突明细`、`清单外资产`、`变更记录`。合并取并集，字段冲突按最新包采用值并逐项标记，不静默覆盖。
+
+表格样式：列宽按内容自动计算（取 95% 分位，个别超长值折行；`规格型号`、`备注` 等自由文本列上限 45，其余 30）；微软雅黑 10 号、深蓝表头、隔行浅色底纹、细边框；「已采集」绿色加粗，财政编号为空标浅红底；行高按实际内容定——有照片/二维码的行按图片高度，纯文字行按折行数（约 20 磅起），不再整表留大片空白；隐藏网格线、横向打印、表头逐页重复。
+
+照片查看：表格里是该资产的缩略图横条（边长 `--photo-size` 可调），**点照片格即打开 `原图/` 文件夹看高清原图**。原图自动导出到 `--out` 同目录的 `原图/`（相对路径超链接，整个文件夹拷走仍可用）；不需要此功能加 `--no-originals`。
+
+图片是**「放置在单元格中」的单元格图片**（rich value），不是浮动图片：筛选、隐藏行、排序时图片都跟着单元格一起走，不会出现「筛出 2 条却叠着一堆二维码」的情况。需要 Excel 365 / WPS 12 及以上；更老的版本会显示空白。想改回浮动图片可加 `--float-images`。
+
+不定期盘点的照片控制：每个资产默认只保留**最近 2 次盘点**的照片（`--keep-batches`，0 为全部保留），连拍（相邻间隔 < `--batch-gap` 分钟，默认 30）算同一批不会被拆散；更早批次的照片不放进表格，并从 `原图/` 里删除（只删本工具产出的图片，原始 ZIP 不动）。`照片文件名` 列不再显示，照片以缩略图呈现。
+
+打包成 EXE（其他 Windows 电脑双击即用，无需装 Python）：
+
+```bash
+powershell -ExecutionPolicy Bypass -File tools/build_exe.ps1
+# 默认用 D:\Python313\python.exe；换解释器：-Python "C:\path\to\python.exe"
+# 产物：out/资产盘点汇总工具.exe（单文件约 21 MB）
+```
+
+图形界面版双击打开后：添加 ZIP → 选输出位置 → 调缩略图/二维码尺寸 → 开始合并，日志区实时显示进度。exe 内已含 `--selftest` 自检模式，可用 `资产盘点汇总工具.exe --selftest out.xlsx 包1.zip 包2.zip` 无人值守验证打包结果。
+
 ## 已验证
 
 - CSV 解析：BOM、引号内逗号/换行、CRLF、末尾空行、空单元格不 trim。
@@ -229,6 +271,10 @@ python tools/merge_offline.py \
 - 导入文件生成：真实表 1616 行 → 1254 条有效编号、去重 1247 个、空编号 362 行、重复 6 组 13 行，与标签脚本统计逐项一致；回读校验通过。
 - 真实文件导入回归：把生成的 `资产清单_导入.csv` 直接喂给 App 的 `parseCsv` + `buildImport`，1616 行全部导入、每行字段数等于真实表头列数、异常统计与标签脚本一致、首行行号 2、末行 1617。
 - 跨语言全链路演练：用 App 自己的 `buildExportPackages` 把真数据打成 ZIP（含 3 张照片、1 处字段修改），交给 `merge_offline.py` 合并 → 1616 行、3 条已采集、修改值落到正确行、1613 条进漏采清单、照片落到 `照片库/A`、行号与导入行号一致。这条链路不再靠人工假设。
+- 导出包转 Excel：真实两份导出包（`资产采集_XXK-mr_20261209_1217/1218.zip`）跑 `export_merge_excel.py` → 1616 行 30 列、照片 4 张落到导入行号 675/797、二维码 1254 张（有编号的资产各一张），jsQR 回读二维码内容与财政编号一致；校验报告抓出空编号 724 条、重复编号 12 条。
+- 照片点击放大：缩略图 120×120、原图 3000×4000 导出到 `原图/`（4 张共 9.3 MB）；drawing XML 注入 4 条 `hlinkClick` 外部链接，逐条指向对应原图相对路径（如 `原图/675_TY2017000056_01.jpg`），Excel/WPS 单击缩略图即可打开原图；文件可被 openpyxl 正常回读、XML 解析通过。
+- EXE 打包：用 D:\Python313（PyInstaller 6.22）打单文件窗口版 `out/资产盘点汇总工具.exe`（约 21 MB）；双击弹窗正常、标题与按钮齐全；`--selftest` 模式跑真实两包 → 1616 资产、4 张照片、1258 张图片、原图导出、736 条校验问题，与直接跑 Python 完全一致，证明打包后依赖链完整、其他电脑免装 Python 可用。
+- 盘点批次保留：构造同一资产三次盘点（11-01 两张、11-15 两张、12-09 三张）验证 → 只留最近两批 5 张、裁掉第一批 2 张且连拍不拆散；原图目录塞入旧图后重跑自动删除 1 个旧图、保留非图片文件；真实两包输出列数 30→29（去掉「照片文件名」列），照片与二维码图片完整。UI 新增「每个资产保留最近盘点次数」+「保留全部历史照片」开关，exe 已重打包并入自检通过。
 - 静态检查：19 个 `.uts`、10 个 `.uvue` 脚本块全部可解析，`<view>` 标签配对，`pages.json` 声明的 6 个页面都存在。（这只能挡住低级语法错误，不等于 HBuilderX 编译通过。）
 - 二维码标签：真实表 1616 行 → 1241 张标签，与表内统计一致（空 362、重复 6 组 13 行、编号不可用 0）；1241 张 PNG 用独立解码器 jsQR 逐张回读，内容与清单 100% 一致；PDF 每页 MediaBox 等于 50×30mm，内嵌图像字节与二维码矩阵一致，xref 偏移逐项校验通过；二维码实际边长 20.65–21.77mm（模块按 4 舍 5 入取整，避免取整丢格导致偏小）。
 - 打印进度：按 200 张一批拆成 7 个批次共 1241 页；回填 1-200 后进度 16.1%、下一张 201；再跑 `--only-unprinted` 输出 1041 页且首页就是第 201 张、不含已打的第 1 张；重新生成不覆盖已打印状态；`--limit` 与 `--only-unprinted` 都不改序号。
@@ -240,18 +286,21 @@ python tools/merge_offline.py \
 
 | 目标 | 状态 | 依据 / 阻塞点 |
 | --- | --- | --- |
-| 鸿蒙 HAP（未签名） | ✅ 已产出 | `out/hap/财政资产采集-0.1.0-unsigned.hap`，13.5 MB，88 条目，含 xls/xlsx 导入模块，bundleName `uni.uniappx.aef491b`，minAPI 14 / targetAPI 20，权限 CAMERA + INTERNET |
-| 鸿蒙 HAP（已签名） | ✅ 已产出并校验 | `out/hap/财政资产采集-0.1.0-signed.hap`，13.6 MB。`hap-sign-tool.jar` 直签，`verify-app` 通过：摘要校验 true、权限签名成功、证书链有效（调试证书有效期 14 天）。安装：`hdc install "out/hap/财政资产采集-0.1.0-signed.hap"` |
+| 鸿蒙 HAP（未签名） | ✅ 已产出 | `out/hap/资产盘点扫码-0.1.0-unsigned.hap`，13.5 MB，88 条目，含 xls/xlsx 导入模块，bundleName `uni.uniappx.aef491b`，minAPI 14 / targetAPI 20，权限 CAMERA + INTERNET |
+| 鸿蒙 HAP（已签名） | ✅ 已产出并校验 | `out/hap/资产盘点扫码-0.1.0-signed.hap`，13.6 MB。`hap-sign-tool.jar` 直签，`verify-app` 通过：摘要校验 true、权限签名成功、证书链有效（调试证书有效期 14 天）。安装：`hdc install "out/hap/资产盘点扫码-0.1.0-signed.hap"` |
 | uni-app x 编译 | ✅ 通过 | HBuilderX 5.38 编译器 VDOM 模式，产物 import `@dcloudio/uni-app-x-runtime`，套 `project-x.zip` 模板 |
 | 鸿蒙真机安装 | ✅ 已验证 | 已签名包装进 ALN-AL10（OpenHarmony 7.0.0.111 / API 26）并正常启动。当前签名包用 `hap-sign-tool.jar` 直签，见 [docs/鸿蒙构建说明.md](docs/鸿蒙构建说明.md) 第五节 |
 | 扫码 / 拍照 / 导出发送 | ⚠️ 部分验证 | 生成 ZIP、手动编号查资产均已通过；系统分享面板在鸿蒙上不显示微信（已改为多通道发送，待真机复验）；扫码要真二维码、拍照要按快门，需人工过一次 |
-| Android APK | ⚠️ 脚本已就绪、未验证产出 | `tools/build_android_apk.py` 已实现（DCloud 离线 SDK → 可安装 APK，含测试签名），前置 SDK/CLI/JDK 路径可用参数覆盖；截至 2026-12-09 尚未实跑产出 APK |
+| Android APK | ✅ 已产出、待真机验证 | `out/apk/资产盘点扫码-0.1.1-signed.apk`（113.9 MB，versionCode 101）。离线打包：**HBuilderX 5.38 编译器**（装在 `D:\Apps\HBuilderX538`，升级器已禁用）+ `tools/build_android_apk.py` 走 DCloud 5.38 SDK 模板 Gradle 构建，apksigner 校验签名与自有证书一致（SHA-256 `2dfc004e...`）。首版 0.1.0 用 5.39 编译器、运行时为 5.38，真机上打开即闪退；已定位为编译产物与运行时版本错配并改用 5.38 重编 |
 | iOS IPA | ❌ 无法产出 | Windows 环境 + 无 Apple 证书，需 macOS 或云打包 |
 
 编译期踩到的坑已经修完并有记录（`.uvue` 只支持 class 选择器不支持 `page {}`、bundleName 必须三段、编译产物必须放 `resfile/uni-app-x/apps/HBuilder/www/`、改过 `build-profile.json5` 后必须删 `entry/build`），细节见 `docs/鸿蒙构建说明.md`。
 
-装上真机后仍要看的三件事：
+Android 真机检查可用 `tools/device_check.ps1`：手机插 USB 并允许调试后运行
+`powershell -ExecutionPolicy Bypass -File tools\device_check.ps1`，自动逐台打印型号/安卓版本/ABI、
+装包、启动、截首屏、抓 logcat，证据存 `out\device-test\<序列号>\`。
 
+装上真机后仍要看的三件事：
 1. uvue 组件的运行时行为：`v-model`、`:disabled`、`@click.stop`、`switch @change` 的事件载荷在真机上的实际表现（编译通过不等于行为正确）。
 2. 鸿蒙上的 `chooseFile` 能否正常拿到 CSV 路径 —— Android 只回 `tempFiles[].path`、`extension` 过滤仅鸿蒙生效，这两条差异代码已兼容，但没真机验证过。
 3. 拍照落盘与大图 ZIP 打包在低端机上的耗时和内存表现。
