@@ -6,7 +6,6 @@ import {
   buildRelationsCsv,
   buildUpdatedCsv
 } from '../asset-collector/core/csv-export.uts'
-import { CANONICAL_COLUMNS } from '../asset-collector/core/importer.uts'
 import { CANONICAL_COLUMNS, KNOWN_COLUMNS } from '../asset-collector/core/importer.uts'
 import type { AppState } from '../asset-collector/core/store.uts'
 
@@ -55,6 +54,8 @@ function lines(csv: string): string[] {
   return csv.replace(/^\uFEFF/, '').split('\r\n')
 }
 
+// 导出表里的时间列是给人看的，一律本地时间 `2026-12-08 10:02`。
+// 存储里的 ISO（带 Z 或 +08:00）直接落进 CSV 会差 8 小时，也会被 Excel 当文本。
 describe('csv export basics', () => {
   it('starts every file with a UTF-8 BOM', () => {
     expect(buildUpdatedCsv(state).startsWith('\uFEFF')).toBe(true)
@@ -98,6 +99,30 @@ describe('buildUpdatedCsv', () => {
     expect(header.split(',')).toHaveLength(1 + 23 + 5)
   })
 
+  it('does not repeat 导入行号 or collection columns when the source already has them', () => {
+    // 用 29 列「资产总表」导入时 columns 自带这些列，追加后曾产出 35 列表头：
+    // 表头两遍、数据一遍，汇总工具按位置读就会整行错位。
+    const withTail = {
+      ...state,
+      columns: ['导入行号', '归属', '资产分类代码', '采集状态', '采集时间', '采集备注', '人员代号']
+    }
+    const csv = buildUpdatedCsv(withTail)
+    const header = lines(csv)[0].split(',')
+    expect(header).toEqual([
+      '导入行号',
+      '归属',
+      '资产分类代码',
+      '照片文件名',
+      '采集状态',
+      '采集时间',
+      '采集备注',
+      '人员代号'
+    ])
+    const rows = lines(csv).filter(line => line.length > 0)
+    expect(rows[1].startsWith('2,')).toBe(true)
+    expect(rows[1].endsWith(',A')).toBe(true)
+  })
+
   it('keeps every asset row, including rows never collected', () => {
     const body = lines(buildUpdatedCsv(state)).filter(l => l.length > 0)
     expect(body).toHaveLength(3)
@@ -134,7 +159,7 @@ describe('buildChangesCsv', () => {
   it('writes one row per change with the asset codes', () => {
     const rows = lines(buildChangesCsv(state)).filter(l => l.length > 0)
     expect(rows).toHaveLength(2)
-    expect(rows[1]).toBe('3101010001,ZC-001,2,存放地点,三楼机房,四楼机房,2026-12-08T10:02:00+08:00,A,')
+    expect(rows[1]).toBe('3101010001,ZC-001,2,存放地点,三楼机房,四楼机房,2026-12-08 10:02,A,')
   })
 })
 
@@ -146,7 +171,7 @@ describe('buildRelationsCsv', () => {
 
   it('records fiscal code, asset code and import row for each photo', () => {
     const first = lines(buildRelationsCsv(state))[1]
-    expect(first.startsWith('3101010001,ZC-001,2,3101010001_01.jpg,3101010001,2026-12-08T10:00:00+08:00,')).toBe(true)
+    expect(first.startsWith('3101010001,ZC-001,2,3101010001_01.jpg,3101010001,2026-12-08 10:00,')).toBe(true)
     expect(first.endsWith(',已采集,A,"备注,含逗号\n含换行"')).toBe(true)
   })
 })
@@ -189,7 +214,7 @@ describe('buildOutsideCsv', () => {
     const rows = lines(csv).filter(l => l.length > 0)
     expect(rows[0]).toBe('财政编号,照片文件名,扫码结果,拍摄时间,设备标识,人员代号,备注')
     expect(rows[1]).toBe(
-      '9999999999,9999999999_01.jpg;9999999999_02.jpg,9999999999,2026-12-08T11:00:00+08:00,,A,清单外资产'
+      '9999999999,9999999999_01.jpg;9999999999_02.jpg,9999999999,2026-12-08 11:00,,A,清单外资产'
     )
   })
 })

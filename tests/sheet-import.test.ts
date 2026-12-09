@@ -159,6 +159,22 @@ describe('parseSheetFile', () => {
     expect(result.table.headers[0]).toBe('归属')
   })
 
+  it('长 UTF-16LE 文本跨过切块边界也不丢字', () => {
+    // 解码器按 512 字符切块再 join，边界处最容易漏掉/重复一个字符。
+    // 这里拼一条远超 512 字符的记录，逐字比对首尾与总长。
+    const remark = '备注'.repeat(400)
+    const body = REQUIRED_HEADERS.join(',') + '\n' + '财政局,311,0001,,,,办公桌,' + remark + '\n'
+    const bytes = Buffer.concat([
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from(body, 'utf16le')
+    ])
+    const result = parseSheetFile(new Uint8Array(bytes), '/tmp/a.csv')
+    expect(result.table.headers).toEqual(REQUIRED_HEADERS)
+    expect(result.table.rows).toHaveLength(1)
+    expect(result.table.rows[0][6]).toBe('办公桌')
+    expect(result.table.rows[0][7]).toBe(remark)
+  })
+
   it('后缀是 xlsx 但内容不是时明确报错', () => {
     const bytes = new Uint8Array(Buffer.from('随便一段文本', 'utf8'))
     expect(() => parseSheetFile(bytes, '/tmp/fake.xlsx')).toThrow(/不是有效的 Excel/)

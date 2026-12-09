@@ -105,8 +105,10 @@ describe('utf8 codec', () => {
     expect(utf8Decode(utf8Encode(text))).toBe(text)
   })
 
-  it('decodes the bom used by csv files', () => {
-    expect(utf8Decode(new Uint8Array([0xef, 0xbb, 0xbf, 65]))).toBe('\uFEFFA')
+  it('strips the bom that excel writes in front of csv files', () => {
+    // TextDecoder 默认丢弃 BOM，这对导入是好事：留着的话第一个表头会变成
+    // 「\uFEFF归属」，列名匹配就全错。旧的手写解码器会保留 BOM，已随实现换掉。
+    expect(utf8Decode(new Uint8Array([0xef, 0xbb, 0xbf, 65]))).toBe('A')
   })
 
   it('matches the platform decoder', () => {

@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 import { transformWithEsbuild } from 'vite'
 
@@ -26,11 +27,22 @@ export default defineConfig({
   plugins: [utsAsTypeScript()],
   cacheDir: 'node_modules/.vite-test-cache',
   resolve: {
+    // 原生模块的类在 Node 下不存在，加载时会直接报 Failed to load url，
+    // 连带把 import 它们的 core 模块测试全拖死。测试环境用空实现顶替。
+    alias: {
+      'android.util.Log': fileURLToPath(new URL('./tests/stubs/android-log.ts', import.meta.url)),
+      'android.content.Intent': fileURLToPath(
+        new URL('./tests/stubs/android-intent.ts', import.meta.url)
+      )
+    },
     extensions: ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.json', '.uts']
   },
   test: {
     include: ['tests/**/*.test.ts'],
     environment: 'node',
+    // 补上 UTSJSONObject 的 getString/getNumber/…：Node 的普通对象没有这些方法，
+    // 不补则 session/importer 的反序列化测试在第一行就抛 TypeError。
+    setupFiles: ['./tests/setup/uts-json.ts'],
     reporters: ['default'],
     // Windows 上多个 worker 并发写 vitest 的 SSR 缓存会触发 EPERM，串行执行即可避免。
     fileParallelism: false

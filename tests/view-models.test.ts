@@ -74,6 +74,33 @@ describe('buildHomeSummary', () => {
     const empty: AppState = { ...state, assets: [], records: [], changes: [] }
     expect(buildHomeSummary(empty, '2026-12-08').imported).toBe(false)
   })
+
+  // 回归：真实台账 1616 行 / 1254 有效编号 / 6 个重复组。
+  // 旧实现用 seen.indexOf + 嵌套循环做重复统计，约 400 万次字符串比较，
+  // 在鸿蒙 ArkTS 上让主线程阻塞 6 秒触发 AppFreeze 强杀。此测试锁定
+  // 大数据下的正确统计结果，O(n) 重写后必须保持一致。
+  it('counts a real-size ledger (1616 rows) correctly and quickly', () => {
+    const assets = [] as any[]
+    // 1200 个唯一编号 + 6 个编号各重复 2 次 = 1212 行有编号，另 404 行空编号
+    for (let i = 0; i < 1200; i++) {
+      assets.push({ importRow: i + 1, code: 'C' + i.toString(), fields: {} })
+    }
+    for (let i = 0; i < 6; i++) {
+      assets.push({ importRow: 1300 + i * 2, code: 'DUP' + i.toString(), fields: {} })
+      assets.push({ importRow: 1301 + i * 2, code: 'DUP' + i.toString(), fields: {} })
+    }
+    for (let i = 0; i < 404; i++) {
+      assets.push({ importRow: 1400 + i, code: '', fields: {} })
+    }
+    const big: AppState = { ...state, assets, records: [], changes: [] }
+    const started = Date.now()
+    const summary = buildHomeSummary(big, '2026-12-08')
+    expect(summary.validCodes).toBe(1212)
+    expect(summary.emptyCodes).toBe(404)
+    expect(summary.duplicateGroups).toBe(6)
+    // O(n) 实现应在毫秒级完成；留 1 秒兜底避免 CI 抖动误报
+    expect(Date.now() - started).toBeLessThan(1000)
+  })
 })
 
 describe('buildCandidateRows', () => {
@@ -130,6 +157,37 @@ describe('buildRecordRows', () => {  it('sorts by newest collection time first',
     const rows = buildRecordRows(state)
     expect(rows.filter(r => r.importRow === 2)[0].code).toBe('3101010001')
     expect(rows.filter(r => r.importRow === 5)[0].code).toBe('')
+  })
+
+  // 1616 行台账 + 部分采集/改动：验证 O(n) 聚合在真实规模下计数正确、不超时。
+  it('aggregates 1616 assets with records and changes correctly', () => {
+    const assets = Array.from({ length: 1616 }, (_, i) => ({
+      importRow: i + 1,
+      code: 'CODE' + (i + 1),
+      fields: { 财政编号: 'CODE' + (i + 1), 资产编号: 'ZC-' + (i + 1) }
+    }))
+    const records = [
+      { importRow: 10, status: '已采集',
+        photos: [{ importRow: 10, fileName: 'a.jpg', takenAt: 'x' }, { importRow: 10, fileName: 'b.jpg', takenAt: 'y' }],
+        collectedAt: '2026-12-09T10:00:00+08:00', remark: '' },
+      { importRow: 20, status: '已采集', photos: [], collectedAt: '2026-12-09T09:00:00+08:00', remark: '' }
+    ]
+    const changes = [
+      { importRow: 10, field: '备注', before: '', after: 'x', changedAt: 't', collectorId: 'xx' },
+      { importRow: 10, field: '资产名称', before: 'a', after: 'b', changedAt: 't', collectorId: 'xx' },
+      { importRow: 30, field: '备注', before: '', after: 'y', changedAt: 't', collectorId: 'xx' }
+    ]
+    const big: AppState = { ...state, assets, records, changes }
+    const rows = buildRecordRows(big)
+    expect(rows).toHaveLength(1616)
+    const r10 = rows.filter(r => r.importRow === 10)[0]
+    expect(r10.photoCount).toBe(2)
+    expect(r10.changeCount).toBe(2)
+    expect(r10.collectedAt).toBe('2026-12-09T10:00:00+08:00')
+    const r20 = rows.filter(r => r.importRow === 20)[0]
+    expect(r20.photoCount).toBe(0)
+    const r30 = rows.filter(r => r.importRow === 30)[0]
+    expect(r30.changeCount).toBe(1)
   })
 })
 
