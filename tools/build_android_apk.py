@@ -23,7 +23,9 @@ uni-app x (VDOM 模式) Android 离线打包：从 DCloud 官方 SDK 模板产�
 """
 
 import argparse
+import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -54,13 +56,22 @@ DEFAULT_GRADLE_DIST = Path(r"D:\Apps\Gradle\gradle-8.14.3")
 GRADLE_ZIP_URL = "https://mirrors.cloud.tencent.com/gradle/gradle-8.14.3-bin.zip"
 
 APPID = "__UNI__AEF491B"
-APPLICATION_ID = "uni.uniappx.aef491b"
-APP_NAME = "财政资产采集"
-VERSION_NAME = "0.1.0"
-VERSION_CODE = "100"
+APPLICATION_ID = "cn.shanghai.xiangshan.assetcollect"
+APP_NAME = "资产盘点扫码"
+VERSION_NAME = "0.2.7"
+VERSION_CODE = "117"
+# 默认只打真机需要的两个 ABI；环境变量 ANDROID_ABIS 可覆盖（逗号分隔），
+# 排查问题时用 ANDROID_ABIS=x86_64 打模拟器包。
+_ABIS = [a.strip() for a in os.environ.get("ANDROID_ABIS", "arm64-v8a,armeabi-v7a").split(",") if a.strip()]
+ABI_FILTERS_LITERAL = ", ".join(f"'{a}'" for a in _ABIS)
 KEYSTORE_NAME = "asset-collector.jks"
-KEY_ALIAS = "assetcollector"
-KEY_PASS = "assetcollector"  # 本地测试证书，勿用于正式发布
+KEY_ALIAS = "assetinventory"
+# 正式签名证书在 out/android/asset-collector.jks，口令存放在同目录 .certpass。
+# 口令不进版本库（out/ 已 gitignore）；读不到时退回本地测试口令。
+_OWN_KEYSTORE = Path(__file__).resolve().parent.parent / "out" / "android" / KEYSTORE_NAME
+_CERTPASS_FILE = _OWN_KEYSTORE.parent / ".certpass"
+KEY_PASS = (_CERTPASS_FILE.read_text(encoding="utf-8").strip()
+            if _CERTPASS_FILE.exists() else "assetcollector")
 
 # Gradle 官方 bin 包约 130 MB，小于这个数一定是没下完整
 GRADLE_MIN_BYTES = 64 * 1024 * 1024
@@ -106,12 +117,85 @@ SKIP_IN_TEMPLATE = (
 
 def _skip_template_demo(root: Path):
     """给 copytree 用的 ignore：跳过模板 demo 资源，从源头避免删目录。"""
+    base = Path(root).resolve()  # copytree 传进来的 dirpath 是绝对路径，根基必须同样 resolve
 
     def _ignore(dirpath: str, names: list[str]) -> set[str]:
-        rel = Path(dirpath).resolve().relative_to(root)
+        rel = Path(dirpath).resolve().relative_to(base)
         return {n for n in names if (rel / n) in SKIP_IN_TEMPLATE}
 
     return _ignore
+
+
+# 本项目用不到的 SDK：推送（getui）、直播播放器（qiniu）、地图（amap）、内存检测。
+# ads-lite 不能删：SDK/libs 里的 uniad-hw-release.aar 引用了 hiad_* 资源，
+# 删掉会直接 AAPT 报「resource dimen/hiad_18_dp not found」。
+TRIM_MARKERS = (
+    "com.getui:gtc-dcloud",
+    "com.getui:gtsdk",
+    "com.qiniu:qplayer2-core",
+    "com.squareup.leakcanary",
+    "com.amap.api:3dmap-location-search",
+)
+
+# Android 各密度启动图标的目标边长
+ICON_SIZES = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
+
+
+def trim_dependencies(gradle: Path) -> None:
+    """删掉 build.gradle 里本项目用不到的 implementation 行。
+
+    注意：LeakCanary 不只在 app/build.gradle 里，SDK 的 uniappx 模块也声明了它。
+    漏掉任何一处，release 包启动时都会被它的 ContentProvider 主动抛
+    `java.lang.Error: LeakCanary in non-debuggable build` 直接闪退。
+    """
+    if not gradle.exists():
+        return
+    lines = gradle.read_text(encoding="utf-8").splitlines(keepends=True)
+    kept: list[str] = []
+    dropped: list[str] = []
+    for line in lines:
+        if any(marker in line for marker in TRIM_MARKERS):
+            dropped.append(line.strip())
+            continue
+        kept.append(line)
+    if not dropped:
+        return
+    gradle.write_text("".join(kept), encoding="utf-8")
+    print("    精简无用依赖 {} 条".format(len(dropped)))
+    for item in dropped:
+        print("      -", item[:70])
+
+
+def replace_launcher_icons(res: Path) -> None:
+    """把 SDK 模板自带的 DCloud 图标换成本项目的清单勾选图标。
+
+    模板的 8.0+ 自适应图标是矢量 XML（前景靠 drawable 路径），改路径不如
+    直接删掉 XML 让系统回退到按密度提供的位图，效果稳定。
+    """
+    from PIL import Image, ImageDraw
+
+    source_path = Path(__file__).resolve().parent / "assets" / "app.ico"
+    if not source_path.exists():
+        raise SystemExit("缺少图标源 {}（先执行 tools/make_icon.py）".format(source_path))
+    base_icon = Image.open(source_path).convert("RGBA")
+
+    for density, size in ICON_SIZES.items():
+        target_dir = res / "mipmap-{}".format(density)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        square = base_icon.resize((size, size), Image.LANCZOS)
+        square.save(target_dir / "ic_launcher.webp", format="WEBP", lossless=True)
+
+        mask = Image.new("L", (size, size), 0)
+        ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
+        rounded = square.copy()
+        rounded.putalpha(mask)
+        rounded.save(target_dir / "ic_launcher_round.webp", format="WEBP", lossless=True)
+
+    for name in ("ic_launcher.xml", "ic_launcher_round.xml"):
+        stale = res / "mipmap-anydpi-v26" / name
+        if stale.exists():
+            stale.unlink()
+    print("    已替换启动图标（{} 个密度）".format(len(ICON_SIZES)))
 
 
 def copy_fresh(src: Path, dst: Path, skip_demo: bool = False) -> None:
@@ -132,7 +216,40 @@ def copy_fresh(src: Path, dst: Path, skip_demo: bool = False) -> None:
         shutil.copytree(src, dst)
 
 
-def prepare(env: BuildEnv) -> Path:
+def sync_tree(src: Path, dst: Path) -> int:
+    """把 src 同步到 dst：内容有变才覆盖，src 里已删的文件从 dst 删掉。
+
+    复用模式必须用它而不是 rmtree + copytree：整目录重建会让时间戳全变，
+    Kotlin 增量编译直接退化成全量，4 分钟的构建里有一大半是这么白花的。
+    返回实际写入的文件数。
+    """
+    written = 0
+    src_files = {p.relative_to(src) for p in src.rglob("*") if p.is_file()}
+    for rel in src_files:
+        target = dst / rel
+        source = src / rel
+        if target.exists() and target.stat().st_size == source.stat().st_size:
+            # 尺寸相同再比内容，避免为几 MB 的二进制每次都读一遍
+            if target.read_bytes() == source.read_bytes():
+                continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        written += 1
+    if dst.exists():
+        for existing in list(dst.rglob("*")):
+            if existing.is_file() and existing.relative_to(dst) not in src_files:
+                existing.unlink()
+    return written
+
+
+def prepare(env: BuildEnv, reuse: bool = False) -> Path:
+    """准备可编译的 Gradle 工程。
+
+    reuse=True 时复用同一 --out 目录里已有的工程：保留各级 build/ 缓存，只把
+    「会被脚本改写」的源文件恢复成 SDK 原样再重新应用一次改动，让 Gradle 走增量。
+    一次全新构建约 6 分钟，绝大多数时间花在 600+ 个 task 上；改一两个页面时
+    增量只要 1~2 分钟，真机联调非常需要这一点。
+    """
     tpl_src = env.sdk_root / "uniappxnativepackage"
     for required in (tpl_src / "app" / "build.gradle", env.sdk_root / "SDK" / "libs", env.sdk_root / "plugins"):
         if not required.exists():
@@ -152,26 +269,73 @@ def prepare(env: BuildEnv) -> Path:
 
     build_root = env.out / "android-build"
     build_root.mkdir(parents=True, exist_ok=True)
-    print(f"[1/6] 复制 SDK 模板 -> {build_root}")
-    for name in ("SDK", "plugins", "uniappxnativepackage"):
-        copy_fresh(env.sdk_root / name, build_root / name,
-                   skip_demo=(name == "uniappxnativepackage"))
     tpl = build_root / "uniappxnativepackage"
+
+    if reuse:
+        if not tpl.is_dir():
+            raise SystemExit(f"--reuse 找不到已有工程: {tpl}\n去掉 --reuse 先做一次完整构建")
+        print(f"[1/6] 复用现有工程 -> {tpl}")
+        # 还原被脚本改写过的文件，否则下面的精确替换会因为「已经改过」而报错
+        shutil.copy2(tpl_src / "app" / "build.gradle", tpl / "app" / "build.gradle")
+        shutil.copy2(tpl_src / "uniappx" / "build.gradle", tpl / "uniappx" / "build.gradle")
+        shutil.copy2(tpl_src / "gradle.properties", tpl / "gradle.properties")
+        shutil.copy2(tpl_src / "app" / "src" / "main" / "AndroidManifest.xml",
+                     tpl / "app" / "src" / "main" / "AndroidManifest.xml")
+        shutil.copy2(tpl_src / "app" / "src" / "main" / "res" / "values" / "strings.xml",
+                     tpl / "app" / "src" / "main" / "res" / "values" / "strings.xml")
+        shutil.copy2(tpl_src / "uniappx" / "src" / "main" / "AndroidManifest.xml",
+                     tpl / "uniappx" / "src" / "main" / "AndroidManifest.xml")
+    else:
+        print(f"[1/6] 复制 SDK 模板 -> {build_root}")
+        for name in ("SDK", "plugins", "uniappxnativepackage"):
+            copy_fresh(env.sdk_root / name, build_root / name,
+                       skip_demo=(name == "uniappxnativepackage"))
 
     print(f"[2/6] 放入应用资源（{APPID}，{len(kt_files)} 个 .kt）")
     apps = tpl / "uniappx" / "src" / "main" / "assets" / "apps"
     apps.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(appid_dir, apps / APPID)
-
     java = tpl / "uniappx" / "src" / "main" / "java"
-    shutil.copytree(kt_src, java)
+    if reuse:
+        app_changed = sync_tree(appid_dir, apps / APPID)
+        kt_changed = sync_tree(kt_src, java)
+        print(f"    增量同步：资源 {app_changed} 个、Kotlin {kt_changed} 个文件有变化")
+    else:
+        if (apps / APPID).exists():
+            shutil.rmtree(apps / APPID)
+        shutil.copytree(appid_dir, apps / APPID)
+        if java.exists():
+            shutil.rmtree(java)
+        shutil.copytree(kt_src, java)
 
     print("[3/6] 改 applicationId / 版本号 / 签名配置")
     gradle = tpl / "app" / "build.gradle"
     replace(gradle, 'applicationId "com.example.uniappx_native_package"',
             f'applicationId "{APPLICATION_ID}"')
+    # namespace 必须跟着 applicationId 走，否则 BuildConfig 会生成在模板默认包
+    # com.example.uniappx_native_package 下。uni-app x 运行时的 UTSEasyCom 组件
+    # 注册表是按 `Class.forName(context.getPackageName() + ".BuildConfig")` 找的
+    # （app-runtime 里 io.dcloud.px.b3），找不到就静默跳过全部注册——表现就是
+    # <camera> 变成一个什么都不做的空元素（黑屏、@initdone/@error 都不回调）、
+    # uni.scanCode 点了没反应。这个坑只有真机能暴露，编译器不报错。
+    replace(gradle, "namespace 'com.example.uniappx_native_package'",
+            f"namespace '{APPLICATION_ID}'")
+    # 模板自带的示例 MainActivity 在旧包名下、且引用旧包名的 R；启动页已经换成
+    # io.dcloud.uniapp.UniAppActivity，它已无用，留着只会编译报错。
+    sample_activity = tpl / "app" / "src" / "main" / "java" / "com" / "example" / "uniappx_native_package"
+    if sample_activity.exists():
+        shutil.rmtree(sample_activity)
     replace(gradle, "        versionCode 1\n", f"        versionCode {VERSION_CODE}\n")
-    replace(gradle, '        versionName "1.0"\n', f'        versionName "{VERSION_NAME}"\n')
+    # ABI 只留真机需要的两个。SDK 模板默认把 x86/x86_64 也打进去，
+    # 这两套是模拟器用的，实测白占 78 MB（254 MB -> 114 MB 的主要来源）。
+    replace(
+        gradle,
+        '        versionName "1.0"\n',
+        f'        versionName "{VERSION_NAME}"\n'
+        "\n"
+        "        ndk {\n"
+        f"            abiFilters {ABI_FILTERS_LITERAL}\n"
+        "        }\n",
+    )
     # keystore 生成在 <out>/android-build/ 下，而这段 gradle 脚本位于
     # <out>/android-build/uniappxnativepackage/app/build.gradle；相对 app/ 目录
     # 要退两级才能到 android-build/。写成 ../ 会指向 uniappxnativepackage/，
@@ -244,12 +408,17 @@ def prepare(env: BuildEnv) -> Path:
     replace(tpl / "gradle.properties", "org.gradle.jvmargs=-Xmx2048m",
             "org.gradle.jvmargs=-Xmx4096m")
 
-    print("[5/6] 生成测试签名证书 + local.properties")
+    print("[5/6] 准备签名证书 + local.properties")
     keystore = build_root / KEYSTORE_NAME
     keytool = env.jdk / "bin" / "keytool.exe"
     if not keytool.exists():
         raise SystemExit(f"找不到 keytool: {keytool}")
-    if not keystore.exists():
+    if _OWN_KEYSTORE.exists():
+        # 用自有正式证书，保证以后能覆盖升级
+        shutil.copy2(_OWN_KEYSTORE, keystore)
+        print(f"    使用自有证书 {_OWN_KEYSTORE}（别名 {KEY_ALIAS}）")
+    elif not keystore.exists():
+        print("    未找到自有证书，生成本地测试证书（仅调试用，不能用于升级发布）")
         subprocess.run(
             [
                 str(keytool), "-genkeypair", "-v",
@@ -266,6 +435,11 @@ def prepare(env: BuildEnv) -> Path:
     (tpl / "local.properties").write_text(
         "sdk.dir=" + str(env.android_sdk).replace("\\", "/") + "\n", encoding="utf-8"
     )
+
+    print("[5.5/6] 精简依赖 + 替换启动图标")
+    trim_dependencies(gradle)
+    trim_dependencies(tpl / "uniappx" / "build.gradle")
+    replace_launcher_icons(tpl / "app" / "src" / "main" / "res")
 
     return tpl
 
@@ -355,6 +529,50 @@ def verify_apk(env: BuildEnv, apk: Path, allow_unsigned: bool) -> bool:
     return False
 
 
+def assert_no_leakcanary(apk: Path) -> None:
+    """产物兜底：合并后的清单里只要还残留 leakcanary 组件，release 包必然秒退。
+
+    2026-12-09 真机实测：0.1.0 / 0.1.1 装上一点就闪退，logcat 栈顶是
+    `java.lang.Error: LeakCanary in non-debuggable build`
+    （leakcanary.internal.MainProcessAppWatcherInstaller.onCreate 经 ContentProvider 触发）。
+    根因是 SDK 的 uniappx 模块单独声明了该依赖，只改 app/build.gradle 拦不住。
+    """
+    with zipfile.ZipFile(apk) as z:
+        manifest = z.read("AndroidManifest.xml")
+    if b"leakcanary" in manifest.lower():
+        raise SystemExit(
+            "产物里仍含 leakcanary 组件（release 包会启动即崩）。"
+            "检查 app/build.gradle 与 uniappx/build.gradle 两处依赖。"
+        )
+    print("  产物自检：清单中无 leakcanary 组件")
+
+
+def assert_version_consistent(project: Path) -> None:
+    """版本号三处必须一致，否则「关于」页显示的版本会和装上的包对不上。
+
+    2026-12-09 真机实测：0.1.4 的包里「关于」还写着 0.1.0，因为
+    core/version.uts 是独立常量，升级时容易漏改。
+    """
+    version_file = project / "core" / "version.uts"
+    manifest = project / "manifest.json"
+    text = version_file.read_text(encoding="utf-8")
+    match = re.search(r"APP_VERSION:\s*string\s*=\s*'([^']+)'", text)
+    if match is None:
+        raise SystemExit(f"读不到版本常量: {version_file}")
+    app_version = match.group(1)
+    manifest_version = json.loads(manifest.read_text(encoding="utf-8"))["versionName"]
+    problems = []
+    if app_version != VERSION_NAME:
+        problems.append(f"core/version.uts={app_version}")
+    if manifest_version != VERSION_NAME:
+        problems.append(f"manifest.json={manifest_version}")
+    if problems:
+        raise SystemExit(
+            f"版本号不一致：脚本 VERSION_NAME={VERSION_NAME}，但 " + "、".join(problems)
+        )
+    print(f"  版本自检：{VERSION_NAME} 三处一致")
+
+
 def build(env: BuildEnv, tpl: Path, allow_unsigned: bool) -> Path:
     gradle_bat = ensure_gradle(env)
     # 模板 settings.gradle 里 include 了 20+ 个 demo 模块；直接 assembleRelease
@@ -377,6 +595,7 @@ def build(env: BuildEnv, tpl: Path, allow_unsigned: bool) -> Path:
     if not apk.exists():
         raise SystemExit(f"构建结束但没找到 APK: {apk}")
     signed = verify_apk(env, apk, allow_unsigned)
+    assert_no_leakcanary(apk)
     apk_dir = env.out / "apk"
     apk_dir.mkdir(parents=True, exist_ok=True)
     suffix = "signed" if signed else "release"
@@ -398,6 +617,8 @@ def main() -> int:
     parser.add_argument("--prepare-only", action="store_true", help="只准备工程，不执行 Gradle 构建")
     parser.add_argument("--allow-unsigned", action="store_true",
                         help="apksigner 校验失败/缺失时仍然产出 APK（产物命名为 release.apk）")
+    parser.add_argument("--reuse", action="store_true",
+                        help="复用 --out 里已有的 Gradle 工程做增量构建（改一两个页面时快很多）")
     args = parser.parse_args()
 
     here = Path(__file__).resolve().parent.parent
@@ -410,7 +631,8 @@ def main() -> int:
         gradle_dist=args.gradle_dist,
         gradle_home=args.gradle_home,
     )
-    tpl = prepare(env)
+    assert_version_consistent(env.project)
+    tpl = prepare(env, reuse=args.reuse)
     if not args.prepare_only:
         build(env, tpl, args.allow_unsigned)
     else:

@@ -367,7 +367,7 @@ def build_hap(work: Path) -> Path:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--bundle", default="uni.uniappx.aef491b", help="bundleName，至少要三段")
-    ap.add_argument("--app-name", default="财政资产采集")
+    ap.add_argument("--app-name", default="资产盘点扫码")
     ap.add_argument("--compatible-sdk", default="5.0.2(14)", help="最低可安装版本")
     ap.add_argument("--target-sdk", default="6.0.0(20)")
     ap.add_argument("--work", default=str(ROOT / "out/harmony-build"))
