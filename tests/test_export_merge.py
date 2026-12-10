@@ -204,6 +204,19 @@ class RepeatCollectionCase(unittest.TestCase):
         self.assertEqual(result["rows"]["797"].get("人员代号"), "xxk-mr")
         self.assertEqual(result["rows"]["797"].get(exporter.TIME_COL), "现场记录")
 
+    def test_uncollected_package_cannot_revive_stale_collector(self):
+        older = make_package("资产采集_A1_20261210_080000.zip", [
+            self.row("TY0000797", "06-2", "现场记录", "A1"),
+        ])
+        stale_newer = make_package("资产采集_xxkmr_20261210_120000.zip", [{
+            "导入行号": "797", "财政编号": "TY0000797", "资产编号": "06-2",
+            "资产名称": "投影仪", "采集状态": "未采集", "采集时间": "",
+            "人员代号": "xxk-mr",
+        }])
+
+        result = exporter.merge([older, stale_newer])
+        self.assertEqual(result["rows"]["797"].get("人员代号"), "A1")
+
 
 class RepeatCollectionOverviewCase(unittest.TestCase):
     """总览需要展示重复采集次数与逐条采集人员/时间明细。"""
@@ -250,11 +263,28 @@ class RepeatCollectionOverviewCase(unittest.TestCase):
             repeats[0]["采集记录"].index("A1 2026-12-10 11:00:00"),
         )
 
+        same_time = exporter.merge([
+            make_package("资产采集_A1_20261210_080000.zip", [
+                self.row("2026-12-10 11:00:00", "A1"),
+            ]),
+            make_package("资产采集_B2_20261210_090000.zip", [
+                self.row("2026-12-10 11:00:00", "B2"),
+            ]),
+            make_package("资产采集_xxkmr_20261210_130000.zip", [
+                self.row("2026-12-10 13:00:00", "xxk-mr"),
+            ]),
+        ])["repeat_collections"]
+        self.assertEqual(len(same_time), 1)
+        self.assertEqual(same_time[0]["采集次数"], 2)
+        self.assertIn("A1 2026-12-10 11:00:00", same_time[0]["采集记录"])
+        self.assertIn("B2 2026-12-10 11:00:00", same_time[0]["采集记录"])
+
         out = self.root / "汇总.xlsx"
         exporter.write_excel(result, [], out, 48, 1, False, 48, None)
         import openpyxl
 
-        ws = openpyxl.load_workbook(out)["总览"]
+        wb = openpyxl.load_workbook(out)
+        ws = wb["总览"]
         values = [str(cell.value) for row in ws.iter_rows() for cell in row if cell.value is not None]
         self.assertTrue(any("重复采集资产数" in value for value in values))
         self.assertTrue(any("重复采集次数合计" in value for value in values))
@@ -271,6 +301,25 @@ class RepeatCollectionOverviewCase(unittest.TestCase):
         self.assertIn("xxk-mr 2026-12-10 09:00:00", str(record))
         self.assertIn("A1 2026-12-10 11:00:00", str(record))
         self.assertIn("xxk-mr 2026-12-10 13:00:00", str(record))
+
+        def value_in_column(header_text, row_offset=1):
+            header_cells = next(
+                row for row in ws.iter_rows() if any(cell.value == header_text for cell in row)
+            )
+            col = next(cell.column for cell in header_cells if cell.value == header_text)
+            return ws.cell(header_cells[0].row + row_offset, col).value
+
+        self.assertEqual(value_in_column("最终采用人员代号"), "xxk-mr")
+        self.assertEqual(value_in_column("最终采集时间"), "2026-12-10 13:00:00")
+        self.assertEqual(
+            wb["资产总表"]["G2"].value, value_in_column("最终采用人员代号")
+        )
+        self.assertEqual(
+            wb["资产总表"]["F2"].value, value_in_column("最终采集时间")
+        )
+        self.assertEqual(wb.sheetnames, [
+            "总览", "资产总表", "校验报告", "冲突明细", "清单外资产", "变更记录",
+        ])
 
 
 class DuplicatePhotoCase(unittest.TestCase):

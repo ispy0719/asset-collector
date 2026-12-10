@@ -398,6 +398,10 @@ def collection_event(
     collector = clean(row.get("人员代号"))
     status = clean(row.get(STATUS_COL))
     raw_time = clean(row.get(TIME_COL))
+    # 未采集行可能残留旧人员代号，不能让它参与采集事件，否则无有效时间兜底会
+    # 把先前真实采集的人员覆盖掉。变更记录/清单外资产仍保留原始留痕。
+    if status == "未采集":
+        return None
     if not collector and status != "已采集" and not raw_time:
         return None
     parsed = parse_time(raw_time)
