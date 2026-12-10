@@ -217,6 +217,21 @@ describe('buildFieldRows', () => {
     expect(custom.some(r => r.name === '二维码')).toBe(false)
   })
 
+  it('hides the reserved 二维码 column only while it is empty', () => {
+    const cols = ['财政编号', '二维码', '资产名称']
+    // 旧台账的预留列整列为空：不渲染，避免详情页多出一行「—」
+    const empty = buildFieldRows(state.assets[0], cols)
+    expect(empty.map(r => r.name)).toEqual(['财政编号', '资产名称', '采集时间', '采集备注'])
+
+    // 一旦该列有值，仍按只读字段展示
+    const filled = buildFieldRows(
+      { importRow: 9, code: '3101010001', fields: { 财政编号: '3101010001', 二维码: 'QR-9', 资产名称: '台式机' } },
+      cols
+    )
+    expect(filled.map(r => r.name)).toEqual(['财政编号', '二维码', '资产名称', '采集时间', '采集备注'])
+    expect(filled[1].editable).toBe(false)
+  })
+
   it('hides the photo/qr columns produced by the merge tool', () => {
     const cols = ['财政编号', '照片', '资产二维码', '照片文件名', '采集时间', '采集备注', '资产名称']
     const hidden = buildFieldRows(state.assets[0], cols)

@@ -2,7 +2,7 @@ import type { AppState, CollectionRecord, FieldChange } from './store.uts'
 import type { ImportedAsset } from './importer.uts'
 import type { MatchResult } from './matcher.uts'
 import { EDITABLE_FIELDS } from './fields.uts'
-import { CANONICAL_COLUMNS } from './importer.uts'
+import { CANONICAL_COLUMNS, OPTIONAL_COLUMNS } from './importer.uts'
 import { textOrEmpty } from './text.uts'
 import { localDateOf, localTimeOf, localSecondOf } from './time.uts'
 
@@ -127,9 +127,16 @@ export function buildFieldRows(
     if (name == TIME_FIELD || name == REMARK_FIELD) {
       continue
     }
+    const value: string = fieldOf(asset, name)
+    // 旧台账的预留列（OPTIONAL_COLUMNS，目前是「二维码」）整列为空，渲染出来只有
+    // 一行「—」，现场看着像漏填、也白占屏；有值时才当作只读信息展示。
+    // 只针对已知预留列，不动用户自己加的自定义列（那些按只读展示，避免误改）。
+    if (value.length == 0 && OPTIONAL_COLUMNS.indexOf(name) >= 0) {
+      continue
+    }
     rows.push({
       name,
-      value: fieldOf(asset, name),
+      value,
       editable: EDITABLE_FIELDS.indexOf(name) >= 0,
       multiline: MULTILINE_FIELDS.indexOf(name) >= 0,
       muted: false
