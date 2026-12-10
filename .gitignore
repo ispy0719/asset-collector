@@ -11,4 +11,5 @@ tests/.tmp/
 *.log
 .DS_Store
 .workbuddy/
+.worktrees/
 out/
