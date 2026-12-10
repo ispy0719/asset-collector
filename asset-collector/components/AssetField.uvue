@@ -1,6 +1,9 @@
 <template>
   <view class="field">
-    <text class="label">{{ label }}</text>
+    <!-- 标签颜色用于区分可改/不可改：灰=不可修改，深色=可修改。
+         不用动态 :class 绑定，uvue 上条件渲染最稳。 -->
+    <text v-if="editable" class="label label-editable">{{ label }}</text>
+    <text v-else class="label">{{ label }}</text>
     <textarea
       v-if="editable && multiline"
       class="input multiline"
@@ -90,6 +93,10 @@ export default {
 .label {
   font-size: 12px;
   color: #8a9099;
+}
+/* 可修改字段：标签用深色，与「灰色 = 不可修改」形成对比 */
+.label-editable {
+  color: #2f3640;
 }
 .value {
   margin-top: 4px;

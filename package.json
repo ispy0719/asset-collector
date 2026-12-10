@@ -1,6 +1,6 @@
 {
   "name": "asset-collector",
-  "version": "0.2.7",
+  "version": "0.2.9",
   "private": true,
   "type": "module",
   "description": "资产盘点扫码：uni-app x 三端离线采集（Android / iOS / HarmonyOS NEXT）",

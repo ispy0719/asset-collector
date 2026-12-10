@@ -86,6 +86,7 @@ import { isPickCancelled } from '../../core/platform.uts'
 import { loadState, saveState } from '../../platform/persist.uts'
 import { captureAndSave, photoDirPath, photoExists, removePhotoFile } from '../../platform/photo-store.uts'
 import { dlog } from '../../platform/dlog.uts'
+import { localTimeOf } from '../../core/time.uts'
 import AssetField from '../../components/AssetField.uvue'
 
 function pad2(value: number): string {
@@ -196,7 +197,8 @@ export default {
         }
       }
       this.photoNames = names
-      this.collectedAt = record != null && record.collectedAt != null ? record.collectedAt : ''
+      // 存储里是 UTC ISO（带 Z），直显会差 8 小时，必须换算成本地时间再展示。
+      this.collectedAt = record != null && record.collectedAt != null ? localTimeOf(record.collectedAt) : ''
 
       // 记录里写了文件名、磁盘上却没有（清过 App 数据）时，缩略图会是一块空白，
       // 先并行探一遍，缺的格子显示「文件缺失」，让用户知道该删了重拍。
