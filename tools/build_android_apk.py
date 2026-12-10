@@ -58,8 +58,8 @@ GRADLE_ZIP_URL = "https://mirrors.cloud.tencent.com/gradle/gradle-8.14.3-bin.zip
 APPID = "__UNI__AEF491B"
 APPLICATION_ID = "cn.shanghai.xiangshan.assetcollect"
 APP_NAME = "资产盘点扫码"
-VERSION_NAME = "0.2.9"
-VERSION_CODE = "119"
+VERSION_NAME = "0.3.0"
+VERSION_CODE = "120"
 # 默认只打真机需要的两个 ABI；环境变量 ANDROID_ABIS 可覆盖（逗号分隔），
 # 排查问题时用 ANDROID_ABIS=x86_64 打模拟器包。
 _ABIS = [a.strip() for a in os.environ.get("ANDROID_ABIS", "arm64-v8a,armeabi-v7a").split(",") if a.strip()]

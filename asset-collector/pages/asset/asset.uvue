@@ -12,7 +12,7 @@
     </view>
 
     <view class="card">
-      <text class="section">资产信息（灰色标签为不可修改字段）</text>
+      <text class="section">资产信息（红色标签为不可修改字段）</text>
       <AssetField
         v-for="row in fields"
         :key="row.name"
