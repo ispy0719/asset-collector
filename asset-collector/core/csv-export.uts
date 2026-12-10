@@ -140,7 +140,9 @@ export function buildUpdatedCsv(state: AppState): string {
     cells.push(record == null ? '未采集' : record.status)
     cells.push(record == null ? '' : localTimeOf(record.collectedAt))
     cells.push(record == null ? '' : record.remark)
-    cells.push(state.settings.collectorId)
+    // 人员代号只属于真正采过的资产。旧版无条件写当前设置值，导致未采集行也带上代号，
+    // 汇总后看起来像别人已经盘过；变更记录/清单外资产表的人员代号是操作留痕，不受此处影响。
+    cells.push(record != null && record.status == '已采集' ? state.settings.collectorId : '')
     lines.push(toLine(cells))
   }
   return joinLines(lines)

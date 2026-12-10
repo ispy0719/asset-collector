@@ -599,6 +599,11 @@ def merge(
         else:
             target[TIME_COL] = ""
 
+        # 旧版 App 无条件给每行写当前人员代号，未采集资产也带上，汇总后像是别人盘过。
+        # 新导出包已在源头修正，这里再兜一层，让旧包重新汇总时也能自愈。
+        if clean(target.get(STATUS_COL)) == "未采集" and not clean(target.get(TIME_COL)):
+            target["人员代号"] = ""
+
     def sort_key(key: str) -> tuple[int, int | str]:
         return (0, int(key)) if key.isdigit() else (1, key)
 

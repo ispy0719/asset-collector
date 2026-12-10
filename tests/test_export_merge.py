@@ -115,6 +115,25 @@ class MergeTimeCase(unittest.TestCase):
         self.assertEqual(value, "2026-12-10 22:00:20")
 
 
+class CollectorColumnCase(unittest.TestCase):
+    """旧版 App 无条件写人员代号；汇总时必须按采集状态兜底清空。"""
+
+    def test_uncollected_rows_lose_collector_but_collected_keep_it(self):
+        pkg = make_package("资产采集_A_20261209_1217.zip", [
+            {
+                "导入行号": "675", "财政编号": "TY0000675", "资产编号": "06-1",
+                "采集状态": "未采集", "采集时间": "", "人员代号": "XXK-mr",
+            },
+            {
+                "导入行号": "797", "财政编号": "TY0000797", "资产编号": "06-2",
+                "采集状态": "已采集", "采集时间": "2026-12-09 22:00:20", "人员代号": "XXK-mr",
+            },
+        ])
+        result = exporter.merge([pkg])
+        self.assertEqual(result["rows"]["675"].get("人员代号"), "")
+        self.assertEqual(result["rows"]["797"].get("人员代号"), "XXK-mr")
+
+
 class DuplicatePhotoCase(unittest.TestCase):
     """重拍会覆盖同名文件，合并时必须留拍摄时间更新的那一份。"""
 

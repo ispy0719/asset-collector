@@ -143,10 +143,25 @@ describe('buildUpdatedCsv', () => {
     expect(buildUpdatedCsv(state)).toContain('"备注,含逗号\n含换行"')
   })
 
-  it('writes the collector id on every data row', () => {
+  it('writes the collector id only on collected rows', () => {
     const rows = lines(buildUpdatedCsv(state)).filter(l => l.length > 0).slice(1)
     expect(rows).toHaveLength(2)
-    expect(rows.every(r => r.endsWith(',A'))).toBe(true)
+    // 第一行已采集：保留人员代号
+    expect(rows[0].endsWith(',A')).toBe(true)
+    // 第二行没有采集记录：人员代号必须为空，否则汇总后未采集资产也会显示别人代号
+    expect(rows[1].endsWith(',')).toBe(true)
+    expect(rows[1].endsWith(',A')).toBe(false)
+    expect(rows[1]).toContain('未采集')
+  })
+
+  it('leaves the collector id blank when a record exists but is not collected', () => {
+    const notCollected = {
+      ...state,
+      records: [{ importRow: 3, status: '未采集', photos: [], collectedAt: '', remark: '' }]
+    }
+    const rows = lines(buildUpdatedCsv(notCollected)).filter(l => l.length > 0).slice(1)
+    expect(rows[1].endsWith(',')).toBe(true)
+    expect(rows[1].endsWith(',A')).toBe(false)
   })
 })
 
