@@ -261,6 +261,17 @@ class RepeatCollectionOverviewCase(unittest.TestCase):
         self.assertTrue(any("重复采集明细" in value for value in values))
         self.assertTrue(any("最终采用人员代号" in value for value in values))
 
+        header_row = next(
+            row for row in ws.iter_rows()
+            if any(cell.value == "采集记录（按时间顺序）" for cell in row)
+        )
+        record_col = next(cell.column for cell in header_row
+                          if cell.value == "采集记录（按时间顺序）")
+        record = ws.cell(header_row[0].row + 1, record_col).value
+        self.assertIn("xxk-mr 2026-12-10 09:00:00", str(record))
+        self.assertIn("A1 2026-12-10 11:00:00", str(record))
+        self.assertIn("xxk-mr 2026-12-10 13:00:00", str(record))
+
 
 class DuplicatePhotoCase(unittest.TestCase):
     """重拍会覆盖同名文件，合并时必须留拍摄时间更新的那一份。"""

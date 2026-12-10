@@ -1274,6 +1274,10 @@ def write_overview(
             "导入行号", "财政编号", "资产编号", "资产名称", "采集次数",
             "采集记录（按时间顺序）", "最终采用人员代号", "最终采集时间",
         ]
+        detail_keys = [
+            "导入行号", "财政编号", "资产编号", "资产名称", "采集次数",
+            "采集记录", "最终采用人员代号", "最终采集时间",
+        ]
         header_row_detail = detail_row + 1
         for col, name in enumerate(detail_headers, start=1):
             cell = ws.cell(header_row_detail, col, name)
@@ -1283,7 +1287,7 @@ def write_overview(
 
         for offset, item in enumerate(repeats, start=1):
             row_num = header_row_detail + offset
-            values = [item.get(name, "") for name in detail_headers]
+            values = [item.get(key, "") for key in detail_keys]
             for col, value in enumerate(values, start=1):
                 cell = ws.cell(row_num, col, value)
                 cell.font, cell.border = BODY_FONT, CELL_BORDER
