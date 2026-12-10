@@ -59,10 +59,13 @@
     </view>
 
     <view class="submit-row">
-      <button class="primary" :disabled="busy" @click="saveAll">保存</button>
+      <button class="primary" :disabled="busy" @click="onSaveClick">
+        {{ continuous ? '保存并继续扫码' : '保存' }}
+      </button>
       <button class="secondary" :disabled="busy" @click="goBack">返回</button>
     </view>
-    <text class="hint center">返回时会自动保存一次，不会丢掉刚改的内容。</text>
+    <text v-if="continuous" class="hint center">连续扫码中：点「保存并继续扫码」后自动回到扫码页，接着扫下一台。</text>
+    <text v-else class="hint center">返回时会自动保存一次，不会丢掉刚改的内容。</text>
   </view>
   </scroll-view>
 </template>
@@ -132,7 +135,10 @@ export default {
       savedAt: '',
       timeField: TIME_FIELD,
       remarkField: REMARK_FIELD,
-      busy: false
+      busy: false,
+      // 连续扫码：仅从扫码页带 continuous=1 进来时为 true，
+      // 决定「保存」按钮是否保存后自动返回扫码页继续扫下一个。
+      continuous: false
     }
   },
   onLoad(options: OnLoadOptions) {
@@ -142,6 +148,8 @@ export default {
     draftValues = emptyRecord()
     this.importRow = raw == null ? 0 : parseInt(raw)
     draftOwner = this.importRow
+    const continuousRaw: string | null = options.getString('continuous')
+    this.continuous = continuousRaw != null && continuousRaw == '1'
     this.refresh()
   },
   /**
@@ -402,6 +410,16 @@ export default {
         return
       }
       setState(setRecordCollectedAt(state, this.importRow, new Date().toISOString()))
+    },
+    /** 保存按钮：连续扫码模式下，存好后自动返回扫码页，让相机重开扫下一台。 */
+    async onSaveClick(): Promise<void> {
+      const ok: boolean = await this.saveAll()
+      if (ok && this.continuous) {
+        // 写本地标记再返回。UTS 里页面模块实例可能随导航被回收，
+        // 光靠内存变量传「要重开相机」不可靠；扫码页 onShow 会读这个标记并消费。
+        uni.setStorageSync('continuous_rescan', '1')
+        uni.navigateBack({})
+      }
     },
     async saveAll(): Promise<boolean> {
       if (this.busy) {
