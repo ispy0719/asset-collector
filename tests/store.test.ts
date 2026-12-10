@@ -3,6 +3,7 @@ import {
   addChange,
   addPhoto,
   archiveActive,
+  countChangesFor,
   countSameCode,
   createEmptyState,
   findAsset,
@@ -11,7 +12,8 @@ import {
   replaceAssetFields,
   setCollectorId,
   setRecordCollectedAt,
-  setRecordRemark
+  setRecordRemark,
+  setRecordRemarkWithChange
 } from '../asset-collector/core/store.uts'
 import type { AppState, FieldChange } from '../asset-collector/core/store.uts'
 
@@ -164,6 +166,39 @@ describe('setRecordRemark', () => {
   it('does not create a record for an empty remark', () => {
     const state = setRecordRemark(createEmptyState(), 5, '')
     expect(state.records).toEqual([])
+  })
+})
+
+describe('setRecordRemarkWithChange', () => {
+  it('adds a 采集备注 change with the before and after values', () => {
+    let state = addPhoto(createEmptyState(), 2, { importRow: 2, fileName: 'a.jpg', takenAt: 't0' })
+    state = setRecordRemark(state, 2, '旧备注')
+    const next = setRecordRemarkWithChange(
+      state,
+      2,
+      '新备注',
+      '2026-12-10T10:30:00+08:00',
+      'A'
+    )
+    expect(next.records[0].remark).toBe('新备注')
+    expect(next.changes).toHaveLength(1)
+    expect(next.changes[0].field).toBe('采集备注')
+    expect(next.changes[0].before).toBe('旧备注')
+    expect(next.changes[0].after).toBe('新备注')
+    expect(next.changes[0].collectorId).toBe('A')
+  })
+
+  it('does not add a change when the remark did not change', () => {
+    const state = setRecordRemark(createEmptyState(), 2, '同一句')
+    const next = setRecordRemarkWithChange(state, 2, '同一句', 't', 'A')
+    expect(next).toBe(state)
+    expect(next.changes).toEqual([])
+  })
+
+  it('counts the change so the row shows up under 有改动', () => {
+    const state = setRecordRemarkWithChange(createEmptyState(), 5, '待补充', 't', 'A')
+    expect(countChangesFor(state, 5)).toBe(1)
+    expect(countChangesFor(state, 6)).toBe(0)
   })
 })
 

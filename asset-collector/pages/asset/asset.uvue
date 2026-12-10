@@ -82,7 +82,7 @@ import {
   removePhoto,
   replaceAssetFields,
   setRecordCollectedAt,
-  setRecordRemark
+  setRecordRemarkWithChange
 } from '../../core/store.uts'
 import type { AppState, CollectionRecord, PhotoRef } from '../../core/store.uts'
 import { getState, setState } from '../../core/session.uts'
@@ -263,7 +263,7 @@ export default {
       await this.persist('保存修改失败')
       this.refresh()
     },
-    /** 采集备注单独落盘：写 record.remark，不计入字段变更。 */
+    /** 采集备注单独落盘：写 record.remark，并记一条「采集备注」变更供「有改动」筛选。 */
     async saveRemark(value: string): Promise<void> {
       const state: AppState = getState()
       const record: CollectionRecord | null = findRecord(state, this.importRow)
@@ -271,7 +271,15 @@ export default {
       if (before == value) {
         return
       }
-      setState(setRecordRemark(state, this.importRow, value))
+      setState(
+        setRecordRemarkWithChange(
+          state,
+          this.importRow,
+          value,
+          new Date().toISOString(),
+          state.settings.collectorId
+        )
+      )
       await this.persist('保存采集备注失败')
       this.refresh()
     },
@@ -294,13 +302,21 @@ export default {
       }
       let changed: boolean = false
 
-      // 采集备注不走字段变更，直接写采集记录的 remark
+      // 采集备注写采集记录，并记一条可筛选的变更
       const remarkDraft: string | null = draftValues[REMARK_FIELD]
       if (remarkDraft != null) {
         const rec: CollectionRecord | null = findRecord(state, this.importRow)
         const remarkBefore: string = rec == null ? '' : rec.remark
         if (remarkDraft != remarkBefore) {
-          setState(setRecordRemark(state, this.importRow, remarkDraft))
+          setState(
+            setRecordRemarkWithChange(
+              state,
+              this.importRow,
+              remarkDraft,
+              new Date().toISOString(),
+              state.settings.collectorId
+            )
+          )
           changed = true
         }
       }

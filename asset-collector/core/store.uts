@@ -271,6 +271,35 @@ export function setRecordRemark(state: AppState, importRow: number, remark: stri
 }
 
 /**
+ * 写采集备注并同步记一条变更：采集备注是现场手输的信息，和资产字段一样需要留痕，
+ * 这样记录页「有改动」能筛出它，「资产清单_变更.csv」也有前后值可核对。
+ * 采集时间由点保存自动生成，不产生变更——否则所有拍过照的行都会变成「有改动」。
+ */
+export function setRecordRemarkWithChange(
+  state: AppState,
+  importRow: number,
+  remark: string,
+  at: string,
+  collectorId: string
+): AppState {
+  const rec: CollectionRecord | null = findRecord(state, importRow)
+  const before: string = rec == null ? '' : rec.remark
+  if (before == remark) {
+    return state
+  }
+  let next: AppState = setRecordRemark(state, importRow, remark)
+  next = addChange(next, {
+    importRow,
+    field: '采集备注',
+    before,
+    after: remark,
+    changedAt: at,
+    collectorId
+  } as FieldChange)
+  return next
+}
+
+/**
  * 写采集时间。只有已经存在的记录才更新——没有照片的行不该拥有采集时间，
  * 否则首页「今日已采集」会把这些空行算进去。
  */
