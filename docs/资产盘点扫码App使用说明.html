@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="docx-page-size" content="A4">
-<title>资产盘点扫码 App 产品使用说明（安卓版）</title>
+<title>资产盘点扫码 App 产品使用说明</title>
 <style>
 :root {
   --ff-body: "SimSun";
@@ -165,8 +165,8 @@ pre {
 </head>
 <body>
 <section role="cover">
-<p style="text-align:center;text-indent:0;font-family:var(--ff-heading);font-size:var(--fs-cover-title);color:var(--color-primary);margin:6.5cm 0 0.8cm 0">资产盘点扫码 App 产品使用说明（安卓版）</p>
-<p style="text-align:center;text-indent:0;font-family:var(--ff-body);font-size:var(--fs-cover-sub);color:var(--color-text);margin:0 0 0.4cm 0">Android 手机端操作手册</p>
+<p style="text-align:center;text-indent:0;font-family:var(--ff-heading);font-size:var(--fs-cover-title);color:var(--color-primary);margin:6.5cm 0 0.8cm 0">资产盘点扫码 App 产品使用说明</p>
+<p style="text-align:center;text-indent:0;font-family:var(--ff-body);font-size:var(--fs-cover-sub);color:var(--color-text);margin:0 0 0.4cm 0">手机端操作手册</p>
 <p style="text-align:center;text-indent:0;font-family:var(--ff-body);font-size:var(--fs-body);color:var(--color-muted);margin:0">版本 0.3.5</p>
 <p style="text-align:center;text-indent:0;font-family:var(--ff-body);font-size:var(--fs-body);color:var(--color-muted);margin:3.2cm 0 0 0">2026 年 12 月</p>
 </section>
@@ -256,7 +256,7 @@ pre {
 <table>
 <thead><tr><th>项目</th><th>内容</th></tr></thead>
 <tbody>
-<tr><td>适用产品</td><td>资产盘点扫码（Android）</td></tr>
+<tr><td>适用产品</td><td>资产盘点扫码</td></tr>
 <tr><td>适用版本</td><td>0.3.5（versionCode 125）</td></tr>
 <tr><td>应用包名</td><td>（略）</td></tr>
 <tr><td>文档日期</td><td>2026-12-10</td></tr>
@@ -356,7 +356,7 @@ pre {
 <table>
 <thead><tr><th>选项</th><th>实际行为</th><th>文件是否真的出去了</th><th>适用场景</th></tr></thead>
 <tbody>
-<tr><td><strong>系统分享文件（微信可能不在列表里）</strong></td><td>调起系统分享面板，把 ZIP 交给目标应用</td><td>✅ 是</td><td>安卓上微信通常可选；也可发企业微信/邮件/蓝牙</td></tr>
+<tr><td><strong>系统分享文件（微信可能不在列表里）</strong></td><td>调起系统分享面板，把 ZIP 交给目标应用</td><td>✅ 是</td><td>微信通常可选；也可发企业微信/邮件/蓝牙</td></tr>
 <tr><td><strong>只发文字说明（不含文件）</strong></td><td>只把一段说明文字发出去</td><td>❌ 否（<strong>消息里没有 ZIP</strong>）</td><td>想在微信里告知同事「我已导出，稍后传」，正文可留记录</td></tr>
 <tr><td><strong>用其他应用打开 ZIP（打不开会转系统分享）</strong></td><td>交给 WPS/文件管理器打开，打不开自动转系统分享</td><td>⚠️ 取决于对方应用</td><td>想直接在手机上查看包内 CSV</td></tr>
 <tr><td><strong>复制 ZIP 文件路径</strong></td><td>只复制路径字符串</td><td>❌ 否</td><td>配合文件管理器按路径找文件</td></tr>
@@ -630,7 +630,7 @@ pre {
 <table>
 <thead><tr><th>项目</th><th>说明</th></tr></thead>
 <tbody>
-<tr><td>存储位置</td><td>App 私有目录（Android <code>files/</code>），其他应用无法直接读取</td></tr>
+<tr><td>存储位置</td><td>App 私有目录（<code>files/</code>），其他应用无法直接读取</td></tr>
 <tr><td>状态文件</td><td><code>state.json</code>，含清单、采集记录、变更、设置</td></tr>
 <tr><td>照片</td><td>私有目录 <code>photos/</code>，文件名即财政编号</td></tr>
 <tr><td>网络</td><td>全程离线，不请求任何服务器</td></tr>
