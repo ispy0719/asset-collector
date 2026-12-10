@@ -229,6 +229,72 @@ export function removeRecord(state: AppState, importRow: number): AppState {
   return next
 }
 
+/**
+ * 写采集备注。备注属于采集记录，不写回资产原表的「备注」列。
+ * 还没有记录时（只填备注没拍照）也建一条 status='未采集' 的记录装它，
+ * 否则用户敲完字点保存就白丢了；这一行不算已采集，统计口径不受影响。
+ */
+export function setRecordRemark(state: AppState, importRow: number, remark: string): AppState {
+  const next: AppState = copyState(state)
+  const records: CollectionRecord[] = []
+  let found: boolean = false
+  for (let i: number = 0; i < state.records.length; i++) {
+    const record: CollectionRecord = state.records[i]
+    if (record.importRow != importRow) {
+      records.push(record)
+      continue
+    }
+    found = true
+    if (record.remark == remark) {
+      records.push(record)
+      continue
+    }
+    records.push({
+      importRow: record.importRow,
+      status: record.status,
+      photos: record.photos,
+      collectedAt: record.collectedAt,
+      remark
+    } as CollectionRecord)
+  }
+  if (!found && remark.length > 0) {
+    records.push({
+      importRow,
+      status: '未采集',
+      photos: [] as PhotoRef[],
+      collectedAt: null,
+      remark
+    } as CollectionRecord)
+  }
+  next.records = records
+  return next
+}
+
+/**
+ * 写采集时间。只有已经存在的记录才更新——没有照片的行不该拥有采集时间，
+ * 否则首页「今日已采集」会把这些空行算进去。
+ */
+export function setRecordCollectedAt(state: AppState, importRow: number, at: string): AppState {
+  const next: AppState = copyState(state)
+  const records: CollectionRecord[] = []
+  for (let i: number = 0; i < state.records.length; i++) {
+    const record: CollectionRecord = state.records[i]
+    if (record.importRow != importRow || record.collectedAt == at) {
+      records.push(record)
+      continue
+    }
+    records.push({
+      importRow: record.importRow,
+      status: record.status,
+      photos: record.photos,
+      collectedAt: at,
+      remark: record.remark
+    } as CollectionRecord)
+  }
+  next.records = records
+  return next
+}
+
 /** 归档：保留历史变更与记录，清空当前活动清单。 */
 export function archiveActive(state: AppState, archivedAt: string): AppState {
   const next: AppState = copyState(state)

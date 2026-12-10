@@ -1,8 +1,9 @@
 <template>
   <view class="field">
-    <!-- 标签颜色用于区分可改/不可改：红=不可修改，深色=可修改。
+    <!-- 标签颜色用于区分字段性质：红=不可修改，深色=可修改，灰=采集时间/采集备注。
          不用动态 :class 绑定，uvue 上条件渲染最稳。 -->
-    <text v-if="editable" class="label label-editable">{{ label }}</text>
+    <text v-if="muted" class="label label-muted">{{ label }}</text>
+    <text v-else-if="editable" class="label label-editable">{{ label }}</text>
     <text v-else class="label label-locked">{{ label }}</text>
     <textarea
       v-if="editable && multiline"
@@ -20,7 +21,7 @@
       @input="onInput"
       @blur="onBlur"
     />
-    <text v-else class="value">{{ value.length > 0 ? value : '—' }}</text>
+    <text v-else class="value">{{ value.length > 0 ? value : placeholder }}</text>
   </view>
 </template>
 
@@ -40,6 +41,8 @@ export default {
     label: { type: String, default: '' },
     value: { type: String, default: '' },
     editable: { type: Boolean, default: false },
+    muted: { type: Boolean, default: false },
+    placeholder: { type: String, default: '—' },
     multiline: { type: Boolean, default: false }
   },
   emits: ['commit', 'edit'],
@@ -100,6 +103,10 @@ export default {
 }
 .label-locked {
   color: #d93025;
+}
+/* 采集时间 / 采集备注：中性灰，既不是「不可改」的红，也不是普通资产字段的深色 */
+.label-muted {
+  color: #8a9099;
 }
 .value {
   margin-top: 4px;

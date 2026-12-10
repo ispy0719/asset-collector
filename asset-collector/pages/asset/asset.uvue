@@ -7,18 +7,20 @@
       <text class="code">{{ code.length > 0 ? code : '（空编号）' }}</text>
       <text class="meta">第 {{ importRow }} 行 · 已拍 {{ photoTiles.length }} 张</text>
       <text v-if="duplicate" class="warn">该财政编号在清单中出现多次，照片名会自动加上资产编号</text>
-      <text v-if="collectedAt.length > 0" class="meta">首次采集：{{ collectedAt }}</text>
+      <text v-if="collectedAt.length > 0" class="meta">采集时间：{{ collectedAt }}</text>
       <text v-if="savedAt.length > 0" class="saved">已保存 {{ savedAt }}</text>
     </view>
 
     <view class="card">
-      <text class="section">资产信息（红色标签为不可修改字段）</text>
+      <text class="section">资产信息（红色为不可修改，深色可修改，灰色可录入）</text>
       <AssetField
         v-for="row in fields"
         :key="row.name"
         :label="row.name"
         :value="row.value"
         :editable="row.editable"
+        :muted="row.muted"
+        :placeholder="row.name == timeField ? '点保存后自动生成' : '—'"
         :multiline="row.multiline"
         @edit="onEdit"
         @commit="onCommit"
@@ -66,7 +68,7 @@
 </template>
 
 <script lang="uts">
-import { buildFieldRows, buildPhotoTiles } from '../../core/view-models.uts'
+import { buildFieldRows, buildPhotoTiles, TIME_FIELD, REMARK_FIELD } from '../../core/view-models.uts'
 import type { FieldRow, PhotoTile } from '../../core/view-models.uts'
 import { commitEdits } from '../../core/fields.uts'
 import { emptyRecord } from '../../core/records.uts'
@@ -78,7 +80,9 @@ import {
   findAsset,
   findRecord,
   removePhoto,
-  replaceAssetFields
+  replaceAssetFields,
+  setRecordCollectedAt,
+  setRecordRemark
 } from '../../core/store.uts'
 import type { AppState, CollectionRecord, PhotoRef } from '../../core/store.uts'
 import { getState, setState } from '../../core/session.uts'
@@ -86,7 +90,7 @@ import { isPickCancelled } from '../../core/platform.uts'
 import { loadState, saveState } from '../../platform/persist.uts'
 import { captureAndSave, photoDirPath, photoExists, removePhotoFile } from '../../platform/photo-store.uts'
 import { dlog } from '../../platform/dlog.uts'
-import { localTimeOf } from '../../core/time.uts'
+import { localSecondOf } from '../../core/time.uts'
 import AssetField from '../../components/AssetField.uvue'
 
 function pad2(value: number): string {
@@ -126,6 +130,8 @@ export default {
       duplicate: false,
       collectedAt: '',
       savedAt: '',
+      timeField: TIME_FIELD,
+      remarkField: REMARK_FIELD,
       busy: false
     }
   },
@@ -186,10 +192,11 @@ export default {
         return
       }
       this.code = asset.code
-      this.fields = buildFieldRows(asset, state.columns)
+      // 采集时间/采集备注取自采集记录，不是资产原表，所以要先拿到 record 再建行
+      const record: CollectionRecord | null = findRecord(state, this.importRow)
+      this.fields = buildFieldRows(asset, state.columns, record)
       this.duplicate = countSameCode(state, asset.code) > 1
 
-      const record: CollectionRecord | null = findRecord(state, this.importRow)
       const names: string[] = []
       if (record != null) {
         for (let i: number = 0; i < record.photos.length; i++) {
@@ -198,7 +205,7 @@ export default {
       }
       this.photoNames = names
       // 存储里是 UTC ISO（带 Z），直显会差 8 小时，必须换算成本地时间再展示。
-      this.collectedAt = record != null && record.collectedAt != null ? localTimeOf(record.collectedAt) : ''
+      this.collectedAt = record != null && record.collectedAt != null ? localSecondOf(record.collectedAt) : ''
 
       // 记录里写了文件名、磁盘上却没有（清过 App 数据）时，缩略图会是一块空白，
       // 先并行探一遍，缺的格子显示「文件缺失」，让用户知道该删了重拍。
@@ -223,6 +230,12 @@ export default {
       this.photoTiles = buildPhotoTiles(record, photoDirPath(), missing)
     },
     async onCommit(field: string, value: string) {
+      // 采集备注存在采集记录上，不写资产原表：它在源表里只是个空预留列，
+      // 走 commitEdits 会被判成「只读列不允许修改」。
+      if (field == REMARK_FIELD) {
+        await this.saveRemark(value)
+        return
+      }
       const state: AppState = getState()
       const asset = findAsset(state, this.importRow)
       if (asset == null) {
@@ -250,7 +263,21 @@ export default {
       await this.persist('保存修改失败')
       this.refresh()
     },
-    /** 边打字边记草稿，真正落盘交给「保存」或失焦。 */
+    /** 采集备注单独落盘：写 record.remark，不计入字段变更。 */
+    async saveRemark(value: string): Promise<void> {
+      const state: AppState = getState()
+      const record: CollectionRecord | null = findRecord(state, this.importRow)
+      const before: string = record == null ? '' : record.remark
+      if (before == value) {
+        return
+      }
+      setState(setRecordRemark(state, this.importRow, value))
+      await this.persist('保存采集备注失败')
+      this.refresh()
+    },
+    /**
+     * 边打字边记草稿，真正落盘交给「保存」或失焦。
+     */
     onEdit(field: string, value: string) {
       dlog('[asset] edit ' + field + '=[' + value + ']')
       draftValues[field] = value
@@ -265,9 +292,25 @@ export default {
       if (asset == null) {
         return false
       }
+      let changed: boolean = false
+
+      // 采集备注不走字段变更，直接写采集记录的 remark
+      const remarkDraft: string | null = draftValues[REMARK_FIELD]
+      if (remarkDraft != null) {
+        const rec: CollectionRecord | null = findRecord(state, this.importRow)
+        const remarkBefore: string = rec == null ? '' : rec.remark
+        if (remarkDraft != remarkBefore) {
+          setState(setRecordRemark(state, this.importRow, remarkDraft))
+          changed = true
+        }
+      }
+
       const edits: PendingEdit[] = []
       for (let i: number = 0; i < this.fields.length; i++) {
         const field: string = this.fields[i].name
+        if (field == REMARK_FIELD) {
+          continue
+        }
         const draft: string | null = draftValues[field]
         if (draft == null) {
           continue
@@ -280,7 +323,10 @@ export default {
       }
       dlog('[asset] commitDrafts 待写 ' + edits.length.toString() + ' 条')
       if (edits.length == 0) {
-        return false
+        if (changed) {
+          this.refresh()
+        }
+        return changed
       }
       const result = commitEdits(
         asset.fields,
@@ -291,9 +337,12 @@ export default {
         state.columns
       )
       if (result.changes.length == 0) {
-        return false
+        if (changed) {
+          this.refresh()
+        }
+        return changed
       }
-      const next: AppState = replaceAssetFields(state, this.importRow, result.fields, result.changes)
+      const next: AppState = replaceAssetFields(getState(), this.importRow, result.fields, result.changes)
       setState(next)
       this.refresh()
       return true
@@ -322,7 +371,21 @@ export default {
       if (!this.commitDrafts()) {
         return
       }
+      // 跟「保存」按钮保持同一口径：真改了内容才算一次采集，顺带刷新采集时间
+      this.stampCollectedAt()
       this.persist('自动保存失败')
+    },
+    /**
+     * 点「保存」时把采集时间刷成当前时间。
+     * 只写已有照片的记录：没照片的行不该有采集时间，否则首页「今日已采集」会虚高。
+     */
+    stampCollectedAt(): void {
+      const state: AppState = getState()
+      const record: CollectionRecord | null = findRecord(state, this.importRow)
+      if (record == null || record.photos.length == 0) {
+        return
+      }
+      setState(setRecordCollectedAt(state, this.importRow, new Date().toISOString()))
     },
     async saveAll(): Promise<boolean> {
       if (this.busy) {
@@ -331,8 +394,10 @@ export default {
       this.busy = true
       try {
         this.commitDrafts()
+        this.stampCollectedAt()
         const ok: boolean = await this.persist('保存失败')
         if (ok) {
+          await this.refresh()
           uni.showToast({ title: '已保存', icon: 'success' })
         }
         return ok

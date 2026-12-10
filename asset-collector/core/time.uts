@@ -51,3 +51,12 @@ export function localTimeOf(iso: string | null): string {
     pad2(date.getMinutes())
   )
 }
+
+/** 本地时间（到秒），形如 2026-12-09 21:19:04。详情页的「采集时间」用这个。 */
+export function localSecondOf(iso: string | null): string {
+  const date: Date | null = parseIso(iso)
+  if (date == null) {
+    return ''
+  }
+  return localTimeOf(iso) + ':' + pad2(date.getSeconds())
+}

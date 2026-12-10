@@ -9,7 +9,9 @@ import {
   removePhoto,
   removeRecord,
   replaceAssetFields,
-  setCollectorId
+  setCollectorId,
+  setRecordCollectedAt,
+  setRecordRemark
 } from '../asset-collector/core/store.uts'
 import type { AppState, FieldChange } from '../asset-collector/core/store.uts'
 
@@ -125,6 +127,60 @@ describe('removePhoto', () => {
 
   it('is a no-op for a row that has no record', () => {
     const state = removePhoto(createEmptyState(), 9, 'x.jpg')
+    expect(state.records).toEqual([])
+  })
+})
+
+describe('setRecordRemark', () => {
+  it('keeps the remark on the collection record', () => {
+    let state = addPhoto(createEmptyState(), 2, {
+      importRow: 2,
+      fileName: 'a.jpg',
+      takenAt: '2026-12-08T10:00:00+08:00'
+    })
+    state = setRecordRemark(state, 2, '机柜后面积灰')
+    expect(state.records[0].remark).toBe('机柜后面积灰')
+    // 备注不改变采集状态与照片
+    expect(state.records[0].status).toBe('已采集')
+    expect(state.records[0].photos).toHaveLength(1)
+  })
+
+  it('creates a not-collected record when only a remark was typed', () => {
+    const state = setRecordRemark(createEmptyState(), 5, '待补充')
+    expect(state.records).toHaveLength(1)
+    expect(state.records[0].status).toBe('未采集')
+    expect(state.records[0].collectedAt).toBeNull()
+    expect(state.records[0].remark).toBe('待补充')
+  })
+
+  it('clears the remark without dropping the record', () => {
+    let state = addPhoto(createEmptyState(), 2, { importRow: 2, fileName: 'a.jpg', takenAt: 't' })
+    state = setRecordRemark(state, 2, 'x')
+    state = setRecordRemark(state, 2, '')
+    expect(state.records[0].remark).toBe('')
+    expect(state.records[0].photos).toHaveLength(1)
+  })
+
+  it('does not create a record for an empty remark', () => {
+    const state = setRecordRemark(createEmptyState(), 5, '')
+    expect(state.records).toEqual([])
+  })
+})
+
+describe('setRecordCollectedAt', () => {
+  it('overwrites the time of an existing record', () => {
+    const base = addPhoto(createEmptyState(), 2, {
+      importRow: 2,
+      fileName: 'a.jpg',
+      takenAt: '2026-12-08T10:00:00+08:00'
+    })
+    const state = setRecordCollectedAt(base, 2, '2026-12-10T09:30:00+08:00')
+    expect(state.records[0].collectedAt).toBe('2026-12-10T09:30:00+08:00')
+    expect(state.records[0].photos).toHaveLength(1)
+  })
+
+  it('is a no-op when the row has no record', () => {
+    const state = setRecordCollectedAt(createEmptyState(), 2, '2026-12-10T09:30:00+08:00')
     expect(state.records).toEqual([])
   })
 })

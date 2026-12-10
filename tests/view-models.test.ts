@@ -194,8 +194,8 @@ describe('buildRecordRows', () => {  it('sorts by newest collection time first',
 describe('buildFieldRows', () => {
   const rows = buildFieldRows(state.assets[0])
 
-  it('renders all 22 standard columns in source order', () => {
-    expect(rows).toHaveLength(22)
+  it('renders all 22 standard columns in source order, plus 采集时间/采集备注', () => {
+    expect(rows).toHaveLength(24)
     expect(rows[0].name).toBe('归属')
     expect(rows[4].name).toBe('财政编号')
     expect(rows[21].name).toBe('待报')
@@ -203,15 +203,60 @@ describe('buildFieldRows', () => {
     // 但真实 A–V 表头在 rows[5] 是「资产名称」、rows[13] 是「使用年限（月）」。
     expect(rows[5].name).toBe('资产名称')
     expect(rows[13].name).toBe('使用年限（月）')
-    expect(rows.map(r => r.name)).toEqual(CANONICAL_COLUMNS)
+    expect(rows.slice(0, 22).map(r => r.name)).toEqual(CANONICAL_COLUMNS)
+    // 采集时间/备注无论源表有没有都固定追加在最后
+    expect(rows[22].name).toBe('采集时间')
+    expect(rows[23].name).toBe('采集备注')
   })
 
   it('only renders columns present in the real header', () => {
     const cols = ['财政编号', '资产名称', '存放地点', '自定义列']
     const custom = buildFieldRows(state.assets[0], cols)
-    expect(custom.map(r => r.name)).toEqual(cols)
+    expect(custom.map(r => r.name)).toEqual(cols.concat(['采集时间', '采集备注']))
     expect(custom[3].editable).toBe(false)
     expect(custom.some(r => r.name === '二维码')).toBe(false)
+  })
+
+  it('hides the photo/qr columns produced by the merge tool', () => {
+    const cols = ['财政编号', '照片', '资产二维码', '照片文件名', '采集时间', '采集备注', '资产名称']
+    const hidden = buildFieldRows(state.assets[0], cols)
+    expect(hidden.map(r => r.name)).toEqual(['财政编号', '资产名称', '采集时间', '采集备注'])
+  })
+
+  it('hides stale 采集状态/人员代号 columns copied from an exported file', () => {
+    const cols = ['财政编号', '采集状态', '人员代号', '资产名称']
+    const hidden = buildFieldRows(state.assets[0], cols)
+    expect(hidden.map(r => r.name)).toEqual(['财政编号', '资产名称', '采集时间', '采集备注'])
+  })
+
+  it('pulls 采集时间 from the record, read-only and muted', () => {
+    const withRecord = buildFieldRows(state.assets[0], undefined, state.records[0])
+    const timeRow = withRecord.filter(r => r.name === '采集时间')[0]
+    // 具体时区随运行环境变化，只断言本地时间格式（到秒）
+    expect(timeRow.value).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/)
+    expect(timeRow.editable).toBe(false)
+    expect(timeRow.muted).toBe(true)
+
+    const empty = withRecord.filter(r => r.name === '采集时间')[0]
+    const noRecord = buildFieldRows(state.assets[0])
+    expect(noRecord.filter(r => r.name === '采集时间')[0].value).toBe('')
+    expect(empty.name).toBe('采集时间')
+  })
+
+  it('makes 采集备注 editable and muted, empty without a record', () => {
+    const remarkRow = rows.filter(r => r.name === '采集备注')[0]
+    expect(remarkRow.editable).toBe(true)
+    expect(remarkRow.multiline).toBe(true)
+    expect(remarkRow.muted).toBe(true)
+    expect(remarkRow.value).toBe('')
+
+    const withRecord = buildFieldRows(state.assets[0], undefined, state.records[0])
+    expect(withRecord.filter(r => r.name === '采集备注')[0].value).toBe(state.records[0].remark)
+  })
+
+  it('marks normal asset fields as not muted', () => {
+    expect(rows[0].muted).toBe(false)
+    expect(rows.filter(r => r.name === '存放地点')[0].muted).toBe(false)
   })
 
   it('marks the read-only and editable fields correctly', () => {

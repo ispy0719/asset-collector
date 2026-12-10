@@ -4,7 +4,7 @@ import type { MatchResult } from './matcher.uts'
 import { EDITABLE_FIELDS } from './fields.uts'
 import { CANONICAL_COLUMNS } from './importer.uts'
 import { textOrEmpty } from './text.uts'
-import { localDateOf, localTimeOf } from './time.uts'
+import { localDateOf, localTimeOf, localSecondOf } from './time.uts'
 
 export type HomeSummary = {
   collectorId: string
@@ -42,6 +42,8 @@ export type FieldRow = {
   value: string
   editable: boolean
   multiline: boolean
+  /** 采集时间/采集备注这两行用灰色标签，与资产字段的红/深色区分开。 */
+  muted: boolean
 }
 
 export type PhotoTile = {
@@ -83,12 +85,31 @@ export function buildPhotoTiles(
 const MULTILINE_FIELDS: string[] = ['规格型号', '备注', '待报']
 
 /**
+ * 源表里由汇总工具生成、App 内无法录入的列，详情页直接不显示。
+ * 「照片」是嵌入缩略图的图片列，「资产二维码」是二维码图片列，「采集状态」「人员代号」
+ * 是导出时追加的汇总列——导入成文本只是旧值甚至与 App 内实际状态矛盾（明明拍了照却写「未采集」），
+ * 显示成只读字段只会误导现场。采集状态在记录页/首页都有真实来源。
+ */
+export const HIDDEN_FIELDS: string[] = ['照片', '照片文件名', '资产二维码', '采集状态', '人员代号']
+
+/** 采集时间：只读，点「保存」时自动写当前时间。 */
+export const TIME_FIELD: string = '采集时间'
+/** 采集备注：可手工录入，存在记录的 remark 上，不覆盖资产原表的值。 */
+export const REMARK_FIELD: string = '采集备注'
+
+/**
  * 详情页按「本次导入文件的真实表头」渲染，不再写死 A–V 22 列。
  * 源表没有的列（例如旧模板的「二维码」）不会出现空输入框；
  * 源表多出来的自定义列按只读展示，避免被误改。
+ * 采集时间 / 采集备注无论源表有没有，都固定追加在最后两行：
+ * 这两列的值来自采集记录，不是资产原表。
  * columns 省略时（老状态 / 单测）退回标准列顺序。
  */
-export function buildFieldRows(asset: ImportedAsset, columns?: string[]): FieldRow[] {
+export function buildFieldRows(
+  asset: ImportedAsset,
+  columns?: string[],
+  record?: CollectionRecord | null
+): FieldRow[] {
   // 回退用 CANONICAL_COLUMNS（真实 A–V 顺序），不用 ALL_FIELDS：
   // ALL_FIELDS 是「13 只读 + 9 可编辑」的分组顺序，只在首尾与 A–V 巧合一致，
   // 中间列会排错，单测只断言首尾时看不出来。
@@ -99,13 +120,37 @@ export function buildFieldRows(asset: ImportedAsset, columns?: string[]): FieldR
     if (name.length == 0) {
       continue
     }
+    if (HIDDEN_FIELDS.indexOf(name) >= 0) {
+      continue
+    }
+    // 采集时间/备注统一挪到最后两行，避免源表里已有的空列按只读红标签渲染
+    if (name == TIME_FIELD || name == REMARK_FIELD) {
+      continue
+    }
     rows.push({
       name,
       value: fieldOf(asset, name),
       editable: EDITABLE_FIELDS.indexOf(name) >= 0,
-      multiline: MULTILINE_FIELDS.indexOf(name) >= 0
+      multiline: MULTILINE_FIELDS.indexOf(name) >= 0,
+      muted: false
     } as FieldRow)
   }
+
+  const rec: CollectionRecord | null = record == null ? null : record
+  rows.push({
+    name: TIME_FIELD,
+    value: rec == null || rec.collectedAt == null ? '' : localSecondOf(rec.collectedAt),
+    editable: false,
+    multiline: false,
+    muted: true
+  } as FieldRow)
+  rows.push({
+    name: REMARK_FIELD,
+    value: rec == null ? '' : rec.remark,
+    editable: true,
+    multiline: true,
+    muted: true
+  } as FieldRow)
   return rows
 }
 
