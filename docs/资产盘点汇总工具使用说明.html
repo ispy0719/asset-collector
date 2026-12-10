@@ -122,7 +122,7 @@
   }
   @media print{
     @page{size:A4; margin:16mm 15mm}
-    body{background:#fff; font-size:10.5pt; line-height:1.75}
+    body{background:#fff; font-size:10pt; line-height:1.68}
     .toolbar,.toc{display:none!important}
     .layout{display:block; max-width:none; margin:0}
     .page{box-shadow:none; border-radius:0; padding:0}
@@ -130,8 +130,27 @@
     h2{font-size:15pt; margin-top:22pt}
     h3{font-size:12pt}
     .meta{grid-template-columns:repeat(2,minmax(0,1fr)); max-width:none}
-    table{font-size:9.5pt}
-    th,td{padding:5px 7px}
+    table{font-size:9.5pt; break-inside:auto}
+    thead{display:table-header-group}
+    tr{break-inside:avoid}
+    th,td{padding:4px 6px}
+    p,li{orphans:2; widows:2}
+    h2{break-before:auto}
+    h2,h3{break-after:avoid-page}
+    .note,.warn,.tip,blockquote{break-inside:avoid}
+    figure{margin:8pt 0 10pt; break-inside:avoid}
+    figcaption{margin-top:4pt; font-size:9pt}
+    .tight img{max-width:300px}
+    .mid img{max-width:440px}
+    .split{display:grid; grid-template-columns:40% 1fr; gap:12pt; align-items:start;
+      margin:8pt 0 10pt; break-inside:avoid}
+    .split .sf figure{margin:0}
+    .split .sf img{max-width:100%!important; max-height:500px; width:auto}
+    .split .st table{margin:0; font-size:8.6pt}
+    .split .st th,.split .st td{padding:3px 5px}
+    .split figcaption{font-size:8.4pt; margin-top:3pt}
+    .split .st > :first-child{margin-top:0}
+    .split .st > :last-child{margin-bottom:0}
     figure img{border-color:#c8ced6}
     a{color:inherit; text-decoration:none}
     .cover{break-after:page}
