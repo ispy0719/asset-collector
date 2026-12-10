@@ -376,6 +376,51 @@ def format_local_time(text: str) -> str:
     return to_local(stamp).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def package_export_stamp(package: dict[str, Any], source_rank: int) -> str:
+    """导出包排序键：优先用包名末尾的 yyyymmddHHMM，缺失时用内部时间戳。"""
+    source = package.get("source")
+    name = source.name if isinstance(source, Path) else clean(source)
+    digits = "".join(ch for ch in Path(name).stem if ch.isdigit())
+    stamp = clean(package.get("stamp"))
+    if len(digits) >= 12:
+        stamp = digits[-12:]
+    if not stamp:
+        stamp = "{:012d}".format(int(package.get("mtime", 0) or 0))
+    return "{}-{:04d}".format(stamp, source_rank)
+
+
+def collection_event(
+    row: dict[str, str],
+    package: dict[str, Any],
+    source_rank: int,
+) -> dict[str, Any] | None:
+    """从采集包的一行构造采集事件；没有人员代号且未采集的行不产生事件。"""
+    collector = clean(row.get("人员代号"))
+    status = clean(row.get(STATUS_COL))
+    raw_time = clean(row.get(TIME_COL))
+    if not collector and status != "已采集" and not raw_time:
+        return None
+    parsed = parse_time(raw_time)
+    local = to_local(parsed) if parsed is not None else None
+    return {
+        "人员代号": collector,
+        "采集时间原文": raw_time,
+        "采集时间": local.strftime("%Y-%m-%d %H:%M:%S") if local is not None else "",
+        "_local": local,
+        "_rank": package_export_stamp(package, source_rank),
+    }
+
+
+def event_sort_key(event: dict[str, Any]) -> tuple[Any, ...]:
+    """有效时间优先；无有效时间时排在所有有效事件之后。"""
+    local = event.get("_local")
+    return (
+        0 if local is not None else 1,
+        local or datetime.max,
+        clean(event.get("_rank")),
+    )
+
+
 def keep_recent_batches(
     photos: list[Path],
     time_of: dict[str, datetime],
@@ -452,9 +497,10 @@ def merge(
     scan_map: dict[str, str] = {}
     # 行号 -> 各包提交的采集时间原文，最后统一本地化并取最近一次
     time_map: dict[str, list[str]] = {}
+    events_by_key: dict[str, list[dict[str, Any]]] = {}
     source_rank = {package["source"].name: i for i, package in enumerate(packages)}
 
-    for package in packages:
+    for package_index, package in enumerate(packages):
         # 关系表：行号 -> [(照片文件名, 扫码结果, 拍摄时间)]
         rel_photos: dict[str, list[tuple[str, str, datetime | None]]] = {}
         for rel in package["relations"]:
@@ -478,6 +524,9 @@ def merge(
             row_sources[key].append((package["source"].name, row))
 
             target = merged[key]
+            event = collection_event(row, package, package_index)
+            if event is not None:
+                events_by_key.setdefault(key, []).append(event)
             for header in package["headers"]:
                 if not header:
                     continue
@@ -545,7 +594,8 @@ def merge(
 
     # 按最新包裁决字段冲突，并记录明细
     conflicts: list[dict[str, str]] = []
-    compare_fields = [h for h in headers if h not in (PHOTO_COL, STATUS_COL, TIME_COL, "采集备注")]
+    compare_fields = [h for h in headers
+                      if h not in (PHOTO_COL, STATUS_COL, TIME_COL, "采集备注", "人员代号")]
     for key, entries in row_sources.items():
         target = merged[key]
         for field in compare_fields:
@@ -599,6 +649,17 @@ def merge(
         else:
             target[TIME_COL] = ""
 
+        events = sorted(events_by_key.get(key, []), key=event_sort_key)
+        valid_events = [event for event in events if event["_local"] is not None]
+        if valid_events:
+            target["人员代号"] = valid_events[-1]["人员代号"]
+        elif clean(target.get(STATUS_COL)) == "已采集" or target.get(TIME_COL):
+            # 采集时间不可解析时，按导出包时间戳取最新包的非空人员代号。
+            fallback = next((event for event in reversed(events) if event["人员代号"]), None)
+            target["人员代号"] = "" if fallback is None else fallback["人员代号"]
+        else:
+            target["人员代号"] = ""
+
         # 旧版 App 无条件给每行写当前人员代号，未采集资产也带上，汇总后像是别人盘过。
         # 新导出包已在源头修正，这里再兜一层，让旧包重新汇总时也能自愈。
         if clean(target.get(STATUS_COL)) == "未采集" and not clean(target.get(TIME_COL)):
@@ -608,8 +669,40 @@ def merge(
         return (0, int(key)) if key.isdigit() else (1, key)
 
     ordered_keys = sorted(merged.keys(), key=sort_key)
+
+    repeat_collections: list[dict[str, str | int]] = []
+    for key in ordered_keys:
+        valid = sorted(
+            [event for event in events_by_key.get(key, []) if event["_local"] is not None],
+            key=lambda event: (event["_local"], clean(event["_rank"])),
+        )
+        distinct_times: list[str] = []
+        for event in valid:
+            stamp = event["采集时间"]
+            if stamp not in distinct_times:
+                distinct_times.append(stamp)
+        if len(distinct_times) < 2:
+            continue
+        records: list[str] = []
+        for event in valid:
+            record = "{} {}".format(event["人员代号"] or "（空）", event["采集时间"])
+            if record not in records:
+                records.append(record)
+        target = merged[key]
+        repeat_collections.append({
+            "导入行号": key,
+            "财政编号": clean(target.get(CODE_COL)),
+            "资产编号": clean(target.get(ASSET_CODE_COL)),
+            "资产名称": clean(target.get("资产名称")),
+            "采集次数": len(distinct_times),
+            "采集记录": "；".join(records),
+            "最终采用人员代号": clean(target.get("人员代号")),
+            "最终采集时间": clean(target.get(TIME_COL)),
+        })
+
     return {
         "headers": headers,
+        "repeat_collections": repeat_collections,
         "keys": ordered_keys,
         "rows": merged,
         "photos": photo_map,
@@ -1130,6 +1223,11 @@ def write_overview(
         ("清单外资产", len(result["outside"]), "扫到但不在清单里的资产"),
         ("变更记录", len(result["changes"]), "现场修改过的字段"),
         ("字段冲突", len(result["conflicts"]), "多个包提交值不一致，已在「冲突明细」逐项列出"),
+        ("重复采集资产数", len(result.get("repeat_collections") or []),
+         "同一资产出现两个及以上不同有效采集时间"),
+        ("重复采集次数合计", sum(int(item["采集次数"])
+                          for item in (result.get("repeat_collections") or [])),
+         "各重复采集资产的采集次数求和"),
         ("校验问题", len(issues),
          "；".join("{} {} 条".format(k, v) for k, v in sorted(kinds.items())) or "无"),
     ]
@@ -1163,6 +1261,41 @@ def write_overview(
         ws.merge_cells(start_row=tip_row + offset, start_column=1,
                        end_row=tip_row + offset, end_column=3)
         ws.row_dimensions[tip_row + offset].height = 34
+
+    repeats = result.get("repeat_collections") or []
+    if repeats:
+        detail_row = tip_row + len(tips) + 1
+        ws.cell(detail_row, 1, "重复采集明细（最终人员代号与资产总表一致）")
+        ws.cell(detail_row, 1).font = Font(name="微软雅黑", size=12, bold=True, color="305496")
+        ws.merge_cells(start_row=detail_row, start_column=1, end_row=detail_row, end_column=8)
+        ws.row_dimensions[detail_row].height = 28
+
+        detail_headers = [
+            "导入行号", "财政编号", "资产编号", "资产名称", "采集次数",
+            "采集记录（按时间顺序）", "最终采用人员代号", "最终采集时间",
+        ]
+        header_row_detail = detail_row + 1
+        for col, name in enumerate(detail_headers, start=1):
+            cell = ws.cell(header_row_detail, col, name)
+            cell.font, cell.fill, cell.border = HEADER_FONT, HEADER_FILL, CELL_BORDER
+            cell.alignment = CENTER_ALIGN
+        ws.row_dimensions[header_row_detail].height = 28
+
+        for offset, item in enumerate(repeats, start=1):
+            row_num = header_row_detail + offset
+            values = [item.get(name, "") for name in detail_headers]
+            for col, value in enumerate(values, start=1):
+                cell = ws.cell(row_num, col, value)
+                cell.font, cell.border = BODY_FONT, CELL_BORDER
+                cell.alignment = LEFT_ALIGN if col in (4, 6) else CENTER_ALIGN
+                if offset % 2 == 0:
+                    cell.fill = ZEBRA_FILL
+            ws.row_dimensions[row_num].height = max(24, 18 * (1 + len(str(item["采集记录"])) // 42))
+
+        for col, width in ((4, 22), (5, 12), (6, 72), (7, 20), (8, 22)):
+            current = ws.column_dimensions[get_column_letter(col)].width
+            if current is None or current < width:
+                ws.column_dimensions[get_column_letter(col)].width = width
 
     ws.sheet_view.showGridLines = False
     ws.sheet_properties.tabColor = "305496"

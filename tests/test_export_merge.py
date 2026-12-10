@@ -134,6 +134,134 @@ class CollectorColumnCase(unittest.TestCase):
         self.assertEqual(result["rows"]["797"].get("人员代号"), "XXK-mr")
 
 
+class RepeatCollectionCase(unittest.TestCase):
+    """人员代号必须跟随最近有效采集时间，而不是导出包在列表中的顺序。"""
+
+    @staticmethod
+    def row(code, asset_code, stamp, collector):
+        return {
+            "导入行号": "797", "财政编号": code, "资产编号": asset_code,
+            "资产名称": "投影仪", "采集状态": "已采集", "采集时间": stamp,
+            "人员代号": collector,
+        }
+
+    def test_latest_collection_time_decides_collector_regardless_package_order(self):
+        older = make_package("资产采集_xxkmr_20261210_130000.zip", [
+            self.row("TY0000797", "06-2", "2026-12-10 09:00:00", "xxk-mr"),
+        ])
+        newer = make_package("资产采集_A1_20261210_090000.zip", [
+            self.row("TY0000797", "06-2", "2026-12-10 11:00:00", "A1"),
+        ])
+        # xxk-mr 包排在后面（旧逻辑会覆盖成 xxk-mr），但采集时间更早。
+        for packages in ([newer, older], [older, newer]):
+            result = exporter.merge(packages)
+            self.assertEqual(result["rows"]["797"].get("人员代号"), "A1")
+            self.assertEqual(result["rows"]["797"].get(exporter.TIME_COL), "2026-12-10 11:00:00")
+
+    def test_same_time_uses_newest_export_stamp(self):
+        older_file = make_package("资产采集_A1_20261210_080000.zip", [
+            self.row("TY0000797", "06-2", "2026-12-10 11:00:00", "A1"),
+        ])
+        newer_file = make_package("资产采集_xxkmr_20261210_120000.zip", [
+            self.row("TY0000797", "06-2", "2026-12-10 11:00:00", "xxk-mr"),
+        ])
+
+        result = exporter.merge([older_file, newer_file])
+        self.assertEqual(result["rows"]["797"].get("人员代号"), "xxk-mr")
+
+    def test_uncollected_old_row_does_not_create_collection_event(self):
+        pkg = make_package("资产采集_xxkmr_20261210_130000.zip", [
+            {
+                "导入行号": "675", "财政编号": "TY0000675", "资产编号": "06-1",
+                "采集状态": "未采集", "采集时间": "", "人员代号": "xxk-mr",
+            },
+        ])
+        result = exporter.merge([pkg])
+        self.assertEqual(result["rows"]["675"].get("人员代号"), "")
+        self.assertEqual(result.get("repeat_collections"), [])
+
+    def test_mixed_utc_and_local_times_keep_newest_collector(self):
+        old_utc = make_package("资产采集_A1_20261209_1217.zip", [
+            self.row("TY0000797", "06-2", "2026-12-09T04:09:02.178Z", "A1"),
+        ])
+        new_local = make_package("资产采集_xxkmr_20261209_2201.zip", [
+            self.row("TY0000797", "06-2", "2026-12-09 22:00:20", "xxk-mr"),
+        ])
+
+        result = exporter.merge([new_local, old_utc])
+        self.assertEqual(result["rows"]["797"].get("人员代号"), "xxk-mr")
+        self.assertEqual(result["rows"]["797"].get(exporter.TIME_COL), "2026-12-09 22:00:20")
+
+    def test_unparsable_time_falls_back_to_newest_export_package(self):
+        older = make_package("资产采集_A1_20261210_080000.zip", [
+            self.row("TY0000797", "06-2", "现场记录", "A1"),
+        ])
+        newer = make_package("资产采集_xxkmr_20261210_120000.zip", [
+            self.row("TY0000797", "06-2", "现场记录", "xxk-mr"),
+        ])
+
+        result = exporter.merge([older, newer])
+        self.assertEqual(result["rows"]["797"].get("人员代号"), "xxk-mr")
+        self.assertEqual(result["rows"]["797"].get(exporter.TIME_COL), "现场记录")
+
+
+class RepeatCollectionOverviewCase(unittest.TestCase):
+    """总览需要展示重复采集次数与逐条采集人员/时间明细。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    @staticmethod
+    def row(stamp, collector):
+        return {
+            "导入行号": "797", "财政编号": "TY0000797", "资产编号": "06-2",
+            "资产名称": "投影仪", "采集状态": "已采集", "采集时间": stamp,
+            "人员代号": collector,
+        }
+
+    def test_merge_and_overview_show_repeat_details(self):
+        packages = [
+            make_package("资产采集_xxkmr_20261210_090000.zip", [
+                self.row("2026-12-10 09:00:00", "xxk-mr"),
+            ]),
+            make_package("资产采集_A1_20261210_110000.zip", [
+                self.row("2026-12-10 11:00:00", "A1"),
+            ]),
+            make_package("资产采集_xxkmr_20261210_130000.zip", [
+                self.row("2026-12-10 13:00:00", "xxk-mr"),
+            ]),
+        ]
+
+        result = exporter.merge(packages)
+        repeats = result.get("repeat_collections")
+        self.assertEqual(len(repeats), 1)
+        self.assertEqual(repeats[0]["导入行号"], "797")
+        self.assertEqual(repeats[0]["采集次数"], 3)
+        self.assertEqual(repeats[0]["最终采用人员代号"], "xxk-mr")
+        self.assertIn("xxk-mr 2026-12-10 09:00:00", repeats[0]["采集记录"])
+        self.assertIn("A1 2026-12-10 11:00:00", repeats[0]["采集记录"])
+        self.assertIn("xxk-mr 2026-12-10 13:00:00", repeats[0]["采集记录"])
+        self.assertLess(
+            repeats[0]["采集记录"].index("xxk-mr 2026-12-10 09:00:00"),
+            repeats[0]["采集记录"].index("A1 2026-12-10 11:00:00"),
+        )
+
+        out = self.root / "汇总.xlsx"
+        exporter.write_excel(result, [], out, 48, 1, False, 48, None)
+        import openpyxl
+
+        ws = openpyxl.load_workbook(out)["总览"]
+        values = [str(cell.value) for row in ws.iter_rows() for cell in row if cell.value is not None]
+        self.assertTrue(any("重复采集资产数" in value for value in values))
+        self.assertTrue(any("重复采集次数合计" in value for value in values))
+        self.assertTrue(any("重复采集明细" in value for value in values))
+        self.assertTrue(any("最终采用人员代号" in value for value in values))
+
+
 class DuplicatePhotoCase(unittest.TestCase):
     """重拍会覆盖同名文件，合并时必须留拍摄时间更新的那一份。"""
 
