@@ -8,7 +8,7 @@
   "app": {
     "distribute": {
       "android": {
-        "packagename": "cn.shanghai.xiangshan.assetcollect",
+        "packagename": "cn.shanghai.xiangshan.assetcollect.v1",
         "permissions": {
           "<uses-permission android:name=\"android.permission.CAMERA\"/>": {},
           "<uses-permission android:name=\"android.permission.READ_EXTERNAL_STORAGE\"/>": {},

@@ -56,10 +56,15 @@ DEFAULT_GRADLE_DIST = Path(r"D:\Apps\Gradle\gradle-8.14.3")
 GRADLE_ZIP_URL = "https://mirrors.cloud.tencent.com/gradle/gradle-8.14.3-bin.zip"
 
 APPID = "__UNI__AEF491B"
-APPLICATION_ID = "cn.shanghai.xiangshan.assetcollect"
-APP_NAME = "资产盘点扫码"
+# 身份项允许用环境变量覆盖，变量名与 v2 仓库保持一致（ASSET_*），两个仓库同一套习惯：
+#   ASSET_APPLICATION_ID / ASSET_APP_NAME / ASSET_VERSION_CODE
+# 出「v1 独立版」与 v2 并存时用：ASSET_APPLICATION_ID=...assetcollect.v1
+#   ASSET_APP_NAME=资产盘点v1 ASSET_VERSION_CODE=201
+# 注意：VERSION_NAME 不能这样改——脚本会校验它和 core/version.uts、manifest.json 三处一致。
+APPLICATION_ID = os.environ.get("ASSET_APPLICATION_ID", "cn.shanghai.xiangshan.assetcollect")
+APP_NAME = os.environ.get("ASSET_APP_NAME", "资产盘点扫码")
 VERSION_NAME = "0.3.5"
-VERSION_CODE = "125"
+VERSION_CODE = os.environ.get("ASSET_VERSION_CODE", "125")
 # 默认只打真机需要的两个 ABI；环境变量 ANDROID_ABIS 可覆盖（逗号分隔），
 # 排查问题时用 ANDROID_ABIS=x86_64 打模拟器包。
 _ABIS = [a.strip() for a in os.environ.get("ANDROID_ABIS", "arm64-v8a,armeabi-v7a").split(",") if a.strip()]

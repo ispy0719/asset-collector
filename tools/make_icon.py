@@ -28,6 +28,13 @@ ICON_NAME = "app.ico"
 
 BLUE_TOP = (78, 125, 210)
 BLUE_BOTTOM = (36, 66, 138)
+# 底色主题：v1 与 v2 两个包同时装在手机上时要一眼分得开，除图形不同外底色也换一套。
+PALETTES = {
+    "blue": ((78, 125, 210), (36, 66, 138)),    # 默认，与表格深蓝同色系
+    "teal": ((46, 170, 158), (12, 92, 96)),     # 青绿
+    "amber": ((232, 160, 62), (166, 94, 20)),   # 琥珀
+}
+_BG_TOP, _BG_BOTTOM = PALETTES["blue"]
 GREEN = (34, 165, 91)
 WHITE = (255, 255, 255)
 SHEET_LINE = (186, 199, 226)
@@ -41,10 +48,10 @@ def _mix(a: tuple[int, ...], b: tuple[int, ...], t: float) -> tuple[int, ...]:
 
 
 def background(size: int, radius_ratio: float = 0.22) -> Image.Image:
-    """圆角方形蓝底（上浅下深）。"""
+    """圆角方形渐变底（默认蓝色，可由 --palette 换主题）。"""
     strip = Image.new("RGB", (1, size))
     for y in range(size):
-        strip.putpixel((0, y), _mix(BLUE_TOP, BLUE_BOTTOM, y / max(1, size - 1)))
+        strip.putpixel((0, y), _mix(_BG_TOP, _BG_BOTTOM, y / max(1, size - 1)))
     gradient = strip.resize((size, size))
     mask = Image.new("L", (size, size), 0)
     ImageDraw.Draw(mask).rounded_rectangle(
@@ -172,9 +179,14 @@ def export_android(variant: str, target_dir: Path) -> list[Path]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="生成应用图标")
     parser.add_argument("--variant", choices=sorted(VARIANTS), default="checklist")
+    parser.add_argument("--palette", choices=sorted(PALETTES), default="blue",
+                        help="底色主题，v1 用 teal 以便和 v2 的蓝底区分")
     parser.add_argument("--preview", help="把各尺寸预览图导出到此目录")
     parser.add_argument("--android-out", help="额外导出 Android 启动图标（各密度 PNG）到此目录")
     args = parser.parse_args(argv)
+
+    global _BG_TOP, _BG_BOTTOM
+    _BG_TOP, _BG_BOTTOM = PALETTES[args.palette]
 
     assets = Path(__file__).resolve().parent / "assets"
     assets.mkdir(parents=True, exist_ok=True)
